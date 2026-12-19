@@ -7,6 +7,11 @@ import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import { createCasesRouter } from './src/server/postgresCases.ts';
 import { calculateUgandaWorkingDays } from './src/utils/ugandaHolidays.ts';
+import {
+  computeDueBalance,
+  deriveMortgagePaymentStatus,
+  normalizePaymentHistory,
+} from './src/utils/mortgagePayment.ts';
 
 const POCKETBASE_URL = (
   process.env.VITE_POCKETBASE_URL ||
@@ -6521,6 +6526,27 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
     derivedPeriod.record_year ||
     (created ? new Date(created).getFullYear() : new Date().getFullYear());
 
+  const amountPaid = toServerFtbNum(raw?.amount_paid ?? meta.amount_paid);
+  const dueBalance = computeDueBalance(grandTotal, amountPaid);
+  const dateOfPayment = String(raw?.date_of_payment ?? meta.date_of_payment ?? '').trim();
+  const statusOfPayment = deriveMortgagePaymentStatus(
+    amountPaid,
+    grandTotal,
+    raw?.status_of_payment ?? meta.status_of_payment,
+    dateOfPayment
+  );
+  const paymentHistory = normalizePaymentHistory(
+    meta.payment_history ?? raw?.payment_history,
+    grandTotal,
+    amountPaid
+  );
+  const normalizedMeta: Record<string, any> = {
+    ...meta,
+    due_balance: dueBalance,
+    status_of_payment: statusOfPayment,
+    ...(paymentHistory.length > 0 ? { payment_history: paymentHistory } : {}),
+  };
+
   return {
     ...meta,
     ...raw,
@@ -6561,14 +6587,16 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
     legal_fees: legalFees,
     vat_18: vat18,
     grand_total: grandTotal,
-    amount_paid: toServerFtbNum(raw?.amount_paid ?? meta.amount_paid),
-    date_of_payment: String(raw?.date_of_payment ?? meta.date_of_payment ?? '').trim(),
+    amount_paid: amountPaid,
+    due_balance: dueBalance,
+    status_of_payment: statusOfPayment,
+    date_of_payment: dateOfPayment,
     date_of_return: dateOfReturn,
     comments: String(raw?.comments ?? meta.comments ?? '').trim(),
     department: String(raw?.department ?? meta.department ?? 'Banking & Securities').trim(),
     assigned_lawyer_name: String(raw?.assigned_lawyer_name ?? meta.assigned_lawyer_name ?? '').trim(),
     assigned_lawyer_id: String(raw?.assigned_lawyer_id ?? meta.assigned_lawyer_id ?? '').trim(),
-    metadata: meta,
+    metadata: normalizedMeta,
     created_at: created,
     updated_at: updated,
   };
@@ -6609,6 +6637,7 @@ function buildServerFtbPbPayload(record: Record<string, any>): Record<string, an
     vat_18: norm.vat_18,
     grand_total: norm.grand_total,
     amount_paid: norm.amount_paid,
+    due_balance: norm.due_balance,
     date_of_payment: norm.date_of_payment,
     date_of_return: norm.date_of_return,
     comments: norm.comments,
@@ -6617,11 +6646,19 @@ function buildServerFtbPbPayload(record: Record<string, any>): Record<string, an
     assigned_lawyer_id: norm.assigned_lawyer_id || '',
   };
 
+  const normalizedHistory = normalizePaymentHistory(
+    existingMeta.payment_history ?? record?.payment_history ?? norm.metadata?.payment_history,
+    norm.grand_total,
+    norm.amount_paid
+  );
+
   return {
     ...structuredFields,
     metadata: {
       ...cleanMeta,
       ...structuredFields,
+      status_of_payment: norm.status_of_payment,
+      payment_history: normalizedHistory,
     },
   };
 }
@@ -6725,6 +6762,7 @@ const FTB_PB_BOOTSTRAP_FIELDS: Array<Record<string, any>> = [
   { name: 'vat_18', type: 'number', required: false },
   { name: 'grand_total', type: 'number', required: false },
   { name: 'amount_paid', type: 'number', required: false },
+  { name: 'due_balance', type: 'number', required: false },
   { name: 'date_of_payment', type: 'text', required: false },
   { name: 'date_of_return', type: 'text', required: false },
   { name: 'comments', type: 'text', required: false },
@@ -6937,7 +6975,7 @@ function formatServerFtbPbError(
 }
 
 const SERVER_FTB_LIST_FIELDS =
-  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,status,prn_status,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
+  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,status,prn_status,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,due_balance,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
 
 let isFtbBgSyncInFlight = false;
 let lastPbFtbWatermark = '';
@@ -7430,9 +7468,14 @@ app.put('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
         getPersistedServerBankBranches(db, 'ftb')
       );
     }
+    const mergedFtbMeta = {
+      ...parseServerFtbMeta(existing?.metadata),
+      ...parseServerFtbMeta(updates.metadata),
+    };
     let updatedMerged = normalizeServerFtbRecord({
       ...existing,
       ...updates,
+      metadata: mergedFtbMeta,
       id: promotedClientId,
       bank_name: FTB_CANONICAL_BANK,
       client_bank_name: FTB_CANONICAL_BANK,
@@ -8009,8 +8052,19 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
     derivedPeriod.record_year ||
     (created ? new Date(created).getFullYear() : new Date().getFullYear());
 
+  const dueBalance = computeDueBalance(grandTotal, amountPaid);
+  const paymentHistory = normalizePaymentHistory(
+    meta.payment_history ?? raw?.payment_history,
+    grandTotal,
+    amountPaid
+  );
   const { statutory_disbursements: _ignoredStat, ...restRaw } = raw || {};
   const { statutory_disbursements: _ignoredMetaStat, ...cleanMeta } = meta;
+  const normalizedMeta: Record<string, any> = {
+    ...cleanMeta,
+    due_balance: dueBalance,
+    ...(paymentHistory.length > 0 ? { payment_history: paymentHistory } : {}),
+  };
 
   return {
     ...cleanMeta,
@@ -8044,6 +8098,7 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
     vat_18: vat18,
     grand_total: grandTotal,
     amount_paid: amountPaid,
+    due_balance: dueBalance,
     status_of_payment: statusOfPayment,
     prn_status: resolveServerEffectivePrnStatus(
       prn,
@@ -8076,7 +8131,7 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
     department: String(raw?.department ?? meta.department ?? 'Banking & Securities').trim(),
     assigned_lawyer_name: String(raw?.assigned_lawyer_name ?? meta.assigned_lawyer_name ?? '').trim(),
     assigned_lawyer_id: String(raw?.assigned_lawyer_id ?? meta.assigned_lawyer_id ?? '').trim(),
-    metadata: cleanMeta,
+    metadata: normalizedMeta,
     ...(Object.keys(bsd).length > 0 ? { bank_specific_data: bsd } : {}),
     created_at: created,
     updated_at: updated,
@@ -8123,6 +8178,7 @@ function buildServerOpbPbPayload(record: Record<string, any>): Record<string, an
     vat_18: norm.vat_18,
     grand_total: norm.grand_total,
     amount_paid: norm.amount_paid,
+    due_balance: norm.due_balance,
     status_of_payment: norm.status_of_payment,
     prn_status: norm.prn_status || '',
     date_of_payment: norm.date_of_payment,
@@ -8133,11 +8189,18 @@ function buildServerOpbPbPayload(record: Record<string, any>): Record<string, an
     assigned_lawyer_id: norm.assigned_lawyer_id || '',
   };
 
+  const normalizedHistory = normalizePaymentHistory(
+    existingMeta.payment_history ?? record?.payment_history ?? norm.metadata?.payment_history,
+    norm.grand_total,
+    norm.amount_paid
+  );
+
   return {
     ...structuredFields,
     metadata: {
       ...cleanMeta,
       ...structuredFields,
+      payment_history: normalizedHistory,
     },
   };
 }
@@ -8228,6 +8291,7 @@ const OPB_PB_BOOTSTRAP_FIELDS: Array<Record<string, any>> = [
   { name: 'vat_18', type: 'number', required: false },
   { name: 'grand_total', type: 'number', required: false },
   { name: 'amount_paid', type: 'number', required: false },
+  { name: 'due_balance', type: 'number', required: false },
   {
     name: 'status_of_payment',
     type: 'select',
@@ -8453,7 +8517,7 @@ function formatServerOpbPbError(
 }
 
 const SERVER_OPB_LIST_FIELDS =
-  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,type_of_mortgage,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,status_of_payment,prn_status,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
+  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,type_of_mortgage,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,due_balance,status_of_payment,prn_status,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
 
 let isOpbBgSyncInFlight = false;
 let lastPbOpbWatermark = '';
@@ -8967,9 +9031,14 @@ app.put('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
         };
       }
     }
+    const mergedOpbMeta = {
+      ...parseServerOpbMeta(existing?.metadata),
+      ...parseServerOpbMeta(updates.metadata),
+    };
     const updatedMerged = normalizeServerOpbRecord({
       ...existing,
       ...updates,
+      metadata: mergedOpbMeta,
       id: isValidPbRecordIdServer(promotedClientId) ? promotedClientId : id,
       bank_name: OPB_CANONICAL_BANK,
       client_bank_name: OPB_CANONICAL_BANK,

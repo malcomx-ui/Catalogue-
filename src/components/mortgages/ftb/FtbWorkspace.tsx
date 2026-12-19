@@ -56,6 +56,12 @@ import { showCleanMessage } from '../../../utils/notification';
 import { DEFAULT_FIRM_BRANCHES } from '../banks/bankConfigs';
 import { FtbMortgageFormModal } from './FtbMortgageFormModal';
 import { FtbImportExcelModal } from './FtbImportExcelModal';
+import {
+  computeDueBalance,
+  extractRecordPaymentHistory,
+  formatDueBalance,
+} from '../../../utils/mortgagePayment';
+import { PaymentHistoryDetailsSection } from '../shared/PartialPaymentTracker';
 
 export interface FtbWorkspaceProps {
   currentUser?: any;
@@ -721,6 +727,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         'VAT 18%',
         'Grand Total',
         'Amount Paid',
+        'Due Bal',
         'Date of Payment',
         'Date of Return',
         'Status',
@@ -735,6 +742,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         ...rowsToExport.map((rec) => {
           const period = getRecordDerivedPeriod(rec);
           const instructionDate = formatDateShort(rec.date_of_instruction || rec.date_of_receipt);
+          const dueBal = computeDueBalance(rec.grand_total, rec.amount_paid);
           return [
             instructionDate === '-' ? '' : instructionDate,
             String(rec.prn || ''),
@@ -754,6 +762,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
             Number(rec.vat_18 || 0),
             Number(rec.grand_total || 0),
             Number(rec.amount_paid || 0),
+            dueBal <= 0 ? 'Nil' : dueBal,
             formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
             formatDateShort(rec.date_of_return) === '-' ? '' : formatDateShort(rec.date_of_return),
             String(rec.status || 'Active'),
@@ -797,6 +806,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         { wch: 16 },
         { wch: 16 },
         { wch: 16 },
+        { wch: 16 },
         { wch: 20 },
         { wch: 14 },
         { wch: 12 },
@@ -835,6 +845,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       'VAT 18% (UGX)',
       'Grand Total (UGX)',
       'Amount Paid (UGX)',
+      'Due Bal (UGX)',
       'Status',
       'PRN Status',
       'Date of Payment',
@@ -844,6 +855,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     const rows = reportRecords.map((rec) => {
       const period = getRecordDerivedPeriod(rec);
       const instr = formatDateShort(rec.date_of_instruction || rec.date_of_receipt);
+      const dueBal = computeDueBalance(rec.grand_total, rec.amount_paid);
       return [
         instr === '-' ? '' : instr,
         [period.month_sheet || rec.month_sheet, period.record_year || rec.record_year].filter(Boolean).join(' '),
@@ -858,6 +870,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         Number(rec.vat_18 || 0),
         Number(rec.grand_total || 0),
         Number(rec.amount_paid || 0),
+        dueBal <= 0 ? 'Nil' : dueBal,
         String(rec.status || 'Active'),
         extractRecordPrnStatus(rec),
         formatDateShort(rec.date_of_payment) === '-' ? '' : formatDateShort(rec.date_of_payment),
@@ -888,9 +901,10 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         acc.vat += Number(rec.vat_18 || 0);
         acc.grandTotal += Number(rec.grand_total || 0);
         acc.amountPaid += Number(rec.amount_paid || 0);
+        acc.dueBalance += computeDueBalance(rec.grand_total, rec.amount_paid);
         return acc;
       },
-      { loan: 0, disbursements: 0, legalFees: 0, vat: 0, grandTotal: 0, amountPaid: 0 }
+      { loan: 0, disbursements: 0, legalFees: 0, vat: 0, grandTotal: 0, amountPaid: 0, dueBalance: 0 }
     );
   }, [reportRecords]);
 
@@ -1253,17 +1267,20 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                   <th className="py-2 px-2 font-semibold text-left align-bottom whitespace-nowrap w-[84px]">
                     PRN Status
                   </th>
-                  <th className="py-2 px-2 font-semibold text-right align-bottom whitespace-nowrap tabular-nums">
+                  <th className="py-2 px-1.5 font-semibold text-right align-bottom whitespace-nowrap tabular-nums">
                     Grand Total
                   </th>
-                  <th className="py-2 px-2 font-bold text-right align-bottom whitespace-nowrap tabular-nums text-emerald-800 dark:text-emerald-300">
+                  <th className="py-2 px-1.5 font-bold text-right align-bottom whitespace-nowrap tabular-nums text-emerald-800 dark:text-emerald-300">
                     Amount Paid
                   </th>
-                  <th className="py-2 px-2 font-semibold text-left align-bottom whitespace-normal w-[94px]">
+                  <th className="py-2 px-1.5 font-semibold text-right align-bottom whitespace-nowrap tabular-nums text-amber-800 dark:text-amber-300">
+                    Due Bal
+                  </th>
+                  <th className="py-2 px-1.5 font-semibold text-left align-bottom whitespace-normal w-[88px]">
                     Status of Payment
                   </th>
                   {canMutate && (
-                    <th className="py-2 px-1.5 font-semibold text-right align-bottom whitespace-nowrap w-[66px]">
+                    <th className="py-2 px-1.5 font-semibold text-right align-bottom whitespace-nowrap w-[62px]">
                       Actions
                     </th>
                   )}
@@ -1377,14 +1394,30 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                           <span className="text-[#556B82] dark:text-[#8A9DB2]">-</span>
                         )}
                       </td>
-                      <td className="py-1.5 px-2 text-right align-top font-mono text-[11px] tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
+                      <td className="py-1.5 px-1.5 text-right align-top font-mono text-[11px] tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
                         {formatUgx(rec.grand_total)}
                       </td>
-                      <td className="py-1.5 px-2 text-right align-top font-mono text-[11px] tabular-nums font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                      <td className="py-1.5 px-1.5 text-right align-top font-mono text-[11px] tabular-nums font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                         {formatUgx(rec.amount_paid)}
                       </td>
+                      {(() => {
+                        const dueBal = computeDueBalance(rec.grand_total, rec.amount_paid);
+                        return (
+                          <td className="py-1.5 px-1.5 text-right align-top font-mono text-[11px] tabular-nums whitespace-nowrap">
+                            {dueBal <= 0 ? (
+                              <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                                Nil
+                              </span>
+                            ) : (
+                              <span className="font-semibold text-amber-700 dark:text-amber-300">
+                                {formatDueBalance(dueBal)}
+                              </span>
+                            )}
+                          </td>
+                        );
+                      })()}
                       <td
-                        className={`py-1.5 px-2 text-left align-top text-[11px] whitespace-nowrap w-[94px] ${statusColorClass}`}
+                        className={`py-1.5 px-1.5 text-left align-top text-[11px] whitespace-nowrap w-[88px] ${statusColorClass}`}
                       >
                         {paymentStatus}
                       </td>
@@ -1738,7 +1771,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                         {formatUgx(viewRec.vat_18)}
                       </span>
                     </div>
-                    <div className="col-span-2 sm:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="col-span-2 sm:col-span-4 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       <div className="bg-blue-900 text-white px-3 py-2 rounded-lg flex items-center justify-between">
                         <span className="font-semibold text-blue-200">Grand Total</span>
                         <span className="font-mono tabular-nums font-bold text-sm">
@@ -1747,13 +1780,46 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                       </div>
                       <div className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 px-3 py-2 rounded-lg flex items-center justify-between">
                         <span className="font-bold text-slate-900 dark:text-white">Amount Paid</span>
-                        <span className="font-mono tabular-nums font-bold text-sm text-slate-900 dark:text-white">
+                        <span className="font-mono tabular-nums font-bold text-sm text-emerald-700 dark:text-emerald-400">
                           {formatUgx(viewRec.amount_paid)}
                         </span>
                       </div>
+                      {(() => {
+                        const viewDueBal = computeDueBalance(viewRec.grand_total, viewRec.amount_paid);
+                        return (
+                          <div
+                            className={`px-3 py-2 rounded-lg border flex items-center justify-between ${
+                              viewDueBal <= 0
+                                ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70'
+                                : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/70'
+                            }`}
+                          >
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">Due Bal</span>
+                            <span
+                              className={`font-mono tabular-nums font-bold text-sm ${
+                                viewDueBal <= 0
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {formatDueBalance(viewDueBal)}
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
+
+                {/* Payment History Audit Ledger */}
+                <PaymentHistoryDetailsSection
+                  grandTotal={Number(viewRec.grand_total || 0)}
+                  amountPaid={Number(viewRec.amount_paid || 0)}
+                  dueBalance={computeDueBalance(viewRec.grand_total, viewRec.amount_paid)}
+                  dateOfPayment={viewRec.date_of_payment}
+                  paymentHistory={extractRecordPaymentHistory(viewRec)}
+                  formatDate={formatDateShort}
+                />
 
                 {/* Section 3: Dates, Assignment & Comments */}
                 <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 space-y-3">
@@ -1908,7 +1974,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
           </div>
 
           <div className="p-6 space-y-5 overflow-y-auto flex-1 print:overflow-visible">
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
                   Matching Records
@@ -1967,6 +2033,20 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                   {`UGX ${reportSummary.amountPaid.toLocaleString()}`}
                 </span>
               </div>
+              <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70">
+                <span className="text-[11px] font-bold text-amber-900 dark:text-amber-200 block">
+                  Due Bal
+                </span>
+                <span
+                  className={`text-sm font-bold font-mono tabular-nums ${
+                    reportSummary.dueBalance <= 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {formatDueBalance(reportSummary.dueBalance)}
+                </span>
+              </div>
             </div>
 
             <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl print:overflow-visible">
@@ -1981,6 +2061,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                     <th className="py-2.5 px-3 font-semibold text-right tabular-nums">Loan Amount</th>
                     <th className="py-2.5 px-3 font-semibold text-right tabular-nums">Grand Total</th>
                     <th className="py-2.5 px-3 font-bold text-right tabular-nums text-emerald-800 dark:text-emerald-300">Amount Paid</th>
+                    <th className="py-2.5 px-3 font-semibold text-right tabular-nums text-amber-800 dark:text-amber-300">Due Bal</th>
                     <th className="py-2.5 px-3 font-semibold text-left">Status</th>
                     <th className="py-2.5 px-3 font-semibold text-left">PRN Status</th>
                   </tr>
@@ -1989,6 +2070,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                   {reportRecords.map((rec) => {
                     const period = getRecordDerivedPeriod(rec);
                     const prnParts = splitFtbPrns(rec.prn);
+                    const dueBal = computeDueBalance(rec.grand_total, rec.amount_paid);
                     return (
                       <tr key={`rep-${rec.id}`}>
                         <td className="py-2 px-3 align-top font-mono tabular-nums whitespace-nowrap">
@@ -2029,6 +2111,13 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                         </td>
                         <td className="py-2 px-3 align-top text-right font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                           {formatUgx(rec.amount_paid)}
+                        </td>
+                        <td className="py-2 px-3 align-top text-right font-mono tabular-nums font-semibold whitespace-nowrap">
+                          {dueBal <= 0 ? (
+                            <span className="font-bold text-emerald-600 dark:text-emerald-400">Nil</span>
+                          ) : (
+                            <span className="text-amber-700 dark:text-amber-300">{formatDueBalance(dueBal)}</span>
+                          )}
                         </td>
                         <td className="py-2 px-3 align-top whitespace-normal">
                           {rec.status || 'Active'}

@@ -28,6 +28,16 @@ import {
 } from '../../../utils/mortgagePeriod';
 import { formatMortgageDuplicateMessage } from '../../../utils/mortgageDuplicate';
 import {
+  MortgagePaymentHistoryEntry,
+  computeDueBalance,
+  deriveMortgagePaymentStatus,
+  deriveStrictPaymentStatusFromAmounts,
+  extractRecordPaymentHistory,
+  getLatestPaymentDate,
+  reconcilePaymentHistoryOnSave,
+} from '../../../utils/mortgagePayment';
+import { PartialPaymentTracker } from '../shared/PartialPaymentTracker';
+import {
   DEFAULT_FIRM_BRANCHES,
   canUserAccessMortgageBank,
 } from '../banks/bankConfigs';
@@ -306,6 +316,18 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
   const [amountPaid, setAmountPaid] = useState<string>(() =>
     toNumericInputString(initialRecord?.amount_paid)
   );
+  const [paymentHistory, setPaymentHistory] = useState<MortgagePaymentHistoryEntry[]>(() =>
+    extractRecordPaymentHistory(initialRecord)
+  );
+  const [paymentHistoryTouched, setPaymentHistoryTouched] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (paymentHistoryTouched) return;
+    const hydrated = extractRecordPaymentHistory(initialRecord);
+    if (hydrated.length > 0) {
+      setPaymentHistory(hydrated);
+    }
+  }, [initialRecord?.id, initialRecord?.metadata, paymentHistoryTouched]);
 
   // Section 4: Settlement Dates & Comments
   const [dateOfPayment, setDateOfPayment] = useState<string>(() =>
@@ -353,6 +375,18 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
     ? calculatedGrandTotal
     : cleanFloat(manualGrandTotal);
 
+  const numericAmountPaid = cleanFloat(amountPaid);
+  const derivedPaymentStatus = useMemo(
+    () =>
+      deriveMortgagePaymentStatus(
+        numericAmountPaid,
+        effectiveGrandTotal,
+        initialRecord?.status_of_payment,
+        dateOfPayment
+      ),
+    [numericAmountPaid, effectiveGrandTotal, initialRecord?.status_of_payment, dateOfPayment]
+  );
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
@@ -396,6 +430,35 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
       initialRecord?.month_sheet,
       initialRecord?.record_year
     );
+    const resolvedAmountPaid = cleanFloat(amountPaid);
+    const reconciledHistory = reconcilePaymentHistoryOnSave({
+      existingHistory: paymentHistory,
+      previousAmountPaid: cleanFloat(initialRecord?.amount_paid),
+      previousDateOfPayment: initialRecord?.date_of_payment,
+      nextAmountPaid: resolvedAmountPaid,
+      grandTotal: effectiveGrandTotal,
+      dateOfPayment: dateOfPayment || '',
+      recordedBy: currentUser?.name || effectiveUser?.name || '',
+    });
+    const syncedDateOfPayment =
+      dateOfPayment || getLatestPaymentDate(reconciledHistory, '');
+    const resolvedDueBalance = computeDueBalance(effectiveGrandTotal, resolvedAmountPaid);
+    const amountPaidChanged =
+      Math.abs(resolvedAmountPaid - cleanFloat(initialRecord?.amount_paid)) > 0.001 ||
+      paymentHistoryTouched;
+    const resolvedPaymentStatus = amountPaidChanged
+      ? deriveStrictPaymentStatusFromAmounts(resolvedAmountPaid, effectiveGrandTotal)
+      : deriveMortgagePaymentStatus(
+          resolvedAmountPaid,
+          effectiveGrandTotal,
+          initialRecord?.status_of_payment,
+          syncedDateOfPayment
+        );
+    const existingMeta =
+      initialRecord?.metadata && typeof initialRecord.metadata === 'object'
+        ? initialRecord.metadata
+        : {};
+
     const payload: Record<string, any> = {
       bank_name: FTB_BANK_NAME,
       record_year: submitPeriod.record_year || new Date().getFullYear(),
@@ -422,8 +485,10 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
       legal_fees: cleanFloat(legalFees),
       vat_18: effectiveVat,
       grand_total: effectiveGrandTotal,
-      amount_paid: cleanFloat(amountPaid),
-      date_of_payment: dateOfPayment || '',
+      amount_paid: resolvedAmountPaid,
+      due_balance: resolvedDueBalance,
+      status_of_payment: resolvedPaymentStatus,
+      date_of_payment: syncedDateOfPayment,
       date_of_return: dateOfReturn || '',
       comments: comments.trim(),
       department: initialRecord?.department || 'Banking & Securities',
@@ -432,6 +497,12 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
       assigned_lawyer_id:
         initialRecord?.assigned_lawyer_id ||
         (currentUser?.id && !String(currentUser.id).startsWith('user-') ? currentUser.id : ''),
+      metadata: {
+        ...existingMeta,
+        due_balance: resolvedDueBalance,
+        status_of_payment: resolvedPaymentStatus,
+        payment_history: reconciledHistory,
+      },
     };
 
     try {
@@ -1159,6 +1230,22 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
                   />
                 </div>
               </div>
+
+              <PartialPaymentTracker
+                grandTotal={effectiveGrandTotal}
+                amountPaid={numericAmountPaid}
+                dateOfPayment={dateOfPayment}
+                paymentStatusLabel={derivedPaymentStatus}
+                paymentHistory={paymentHistory}
+                disabled={!canModifyRecord}
+                recordedBy={currentUser?.name || effectiveUser?.name || ''}
+                onPaymentStateChange={(next) => {
+                  setPaymentHistoryTouched(true);
+                  setPaymentHistory(next.paymentHistory);
+                  setAmountPaid(next.amountPaid > 0 ? String(next.amountPaid) : '');
+                  setDateOfPayment(next.dateOfPayment);
+                }}
+              />
             </div>
 
             {/* Section 4: Settlement Dates & Comments */}

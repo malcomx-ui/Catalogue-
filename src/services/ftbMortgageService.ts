@@ -55,14 +55,22 @@ import {
   resolveEffectivePrnStatus,
 } from '../utils/mortgageDuplicate';
 
+import {
+  MortgagePaymentHistoryEntry,
+  computeDueBalance,
+  deriveMortgagePaymentStatus,
+  normalizePaymentHistory,
+} from '../utils/mortgagePayment';
+
 export {
   PRN_PAYMENT_STATUS_OPTIONS,
   normalizePrnPaymentStatus,
   extractExplicitRecordPrnStatus,
   extractRecordPrnStatus,
   resolveEffectivePrnStatus,
+  computeDueBalance,
 };
-export type { PrnPaymentStatus };
+export type { PrnPaymentStatus, MortgagePaymentHistoryEntry };
 
 async function ensureFtbViewAuthorized(effectiveUser: any): Promise<boolean> {
   if (!effectiveUser) return false;
@@ -258,6 +266,8 @@ export interface FtbMortgageRecord {
   vat_18: number;
   grand_total: number;
   amount_paid: number;
+  due_balance: number;
+  status_of_payment?: string;
   date_of_payment: string;
   date_of_return: string;
   comments: string;
@@ -443,6 +453,27 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
     derivedPeriod.record_year ||
     (created ? new Date(created).getFullYear() : new Date().getFullYear());
 
+  const amountPaid = toNum(raw?.amount_paid ?? meta.amount_paid);
+  const dueBalance = computeDueBalance(grandTotal, amountPaid);
+  const dateOfPayment = String(raw?.date_of_payment ?? meta.date_of_payment ?? '').trim();
+  const statusOfPayment = deriveMortgagePaymentStatus(
+    amountPaid,
+    grandTotal,
+    raw?.status_of_payment ?? meta.status_of_payment,
+    dateOfPayment
+  );
+  const paymentHistory = normalizePaymentHistory(
+    meta.payment_history ?? raw?.payment_history,
+    grandTotal,
+    amountPaid
+  );
+  const normalizedMeta: Record<string, any> = {
+    ...meta,
+    due_balance: dueBalance,
+    status_of_payment: statusOfPayment,
+    ...(paymentHistory.length > 0 ? { payment_history: paymentHistory } : {}),
+  };
+
   return {
     ...meta,
     ...raw,
@@ -485,14 +516,16 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
     legal_fees: legalFees,
     vat_18: vat18,
     grand_total: grandTotal,
-    amount_paid: toNum(raw?.amount_paid ?? meta.amount_paid),
-    date_of_payment: String(raw?.date_of_payment ?? meta.date_of_payment ?? '').trim(),
+    amount_paid: amountPaid,
+    due_balance: dueBalance,
+    status_of_payment: statusOfPayment,
+    date_of_payment: dateOfPayment,
     date_of_return: dateOfReturn,
     comments: String(raw?.comments ?? meta.comments ?? '').trim(),
     department: String(raw?.department ?? meta.department ?? 'Banking & Securities').trim(),
     assigned_lawyer_name: String(raw?.assigned_lawyer_name ?? meta.assigned_lawyer_name ?? '').trim(),
     assigned_lawyer_id: String(raw?.assigned_lawyer_id ?? meta.assigned_lawyer_id ?? '').trim(),
-    metadata: meta,
+    metadata: normalizedMeta,
     created_at: created,
     updated_at: updated,
   };
@@ -533,6 +566,7 @@ function buildFtbPbPayload(record: Record<string, any>): Record<string, any> {
     vat_18: norm.vat_18,
     grand_total: norm.grand_total,
     amount_paid: norm.amount_paid,
+    due_balance: norm.due_balance,
     date_of_payment: norm.date_of_payment,
     date_of_return: norm.date_of_return,
     comments: norm.comments,
@@ -541,11 +575,19 @@ function buildFtbPbPayload(record: Record<string, any>): Record<string, any> {
     assigned_lawyer_id: norm.assigned_lawyer_id || '',
   };
 
+  const normalizedHistory = normalizePaymentHistory(
+    existingMeta.payment_history ?? record?.payment_history ?? norm.metadata?.payment_history,
+    norm.grand_total,
+    norm.amount_paid
+  );
+
   return {
     ...structuredFields,
     metadata: {
       ...cleanMeta,
       ...structuredFields,
+      status_of_payment: norm.status_of_payment,
+      payment_history: normalizedHistory,
     },
   };
 }
@@ -639,7 +681,7 @@ async function safeFtbPbMutation(
 
 // Slim field projections excluding heavy `metadata` JSON blob for list/page/summary queries
 export const FTB_LIST_FIELDS =
-  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,status,prn_status,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
+  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,status,prn_status,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,due_balance,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
 
 export const FTB_SUMMARY_FIELDS =
   'id,loan_amount,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,prn_status,created,updated';
@@ -2032,9 +2074,14 @@ export const FtbMortgageService = {
       normalizedUpdates.PRN_Status = resolvedStatus;
     }
 
+    const mergedMeta = {
+      ...parseMetaObj(cachedRecord?.metadata),
+      ...parseMetaObj(normalizedUpdates.metadata),
+    };
     const merged = normalizeFtbRecord({
       ...(cachedRecord || {}),
       ...normalizedUpdates,
+      metadata: mergedMeta,
       id,
       bank_name: FTB_BANK_NAME,
       client_bank_name: FTB_BANK_NAME,

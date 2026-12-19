@@ -56,14 +56,21 @@ import {
   resolveEffectivePrnStatus,
 } from '../utils/mortgageDuplicate';
 
+import {
+  MortgagePaymentHistoryEntry,
+  computeDueBalance,
+  normalizePaymentHistory,
+} from '../utils/mortgagePayment';
+
 export {
   PRN_PAYMENT_STATUS_OPTIONS,
   normalizePrnPaymentStatus,
   extractExplicitRecordPrnStatus,
   extractRecordPrnStatus,
   resolveEffectivePrnStatus,
+  computeDueBalance,
 };
-export type { PrnPaymentStatus };
+export type { PrnPaymentStatus, MortgagePaymentHistoryEntry };
 
 async function ensureOpbViewAuthorized(effectiveUser: any): Promise<boolean> {
   if (!effectiveUser) return false;
@@ -274,6 +281,7 @@ export interface OpbMortgageRecord {
   vat_18: number;
   grand_total: number;
   amount_paid: number;
+  due_balance: number;
   status_of_payment: OpbPaymentStatus;
   prn_status?: PrnPaymentStatus;
   payment_status_prn?: PrnPaymentStatus;
@@ -481,8 +489,19 @@ export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
     derivedPeriod.record_year ||
     (created ? new Date(created).getFullYear() : new Date().getFullYear());
 
+  const dueBalance = computeDueBalance(grandTotal, amountPaid);
+  const paymentHistory = normalizePaymentHistory(
+    meta.payment_history ?? raw?.payment_history,
+    grandTotal,
+    amountPaid
+  );
   const { statutory_disbursements: _ignoredStat, ...restRaw } = raw || {};
   const { statutory_disbursements: _ignoredMetaStat, ...cleanMeta } = meta;
+  const normalizedMeta: Record<string, any> = {
+    ...cleanMeta,
+    due_balance: dueBalance,
+    ...(paymentHistory.length > 0 ? { payment_history: paymentHistory } : {}),
+  };
 
   return {
     ...cleanMeta,
@@ -518,6 +537,7 @@ export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
     vat_18: vat18,
     grand_total: grandTotal,
     amount_paid: amountPaid,
+    due_balance: dueBalance,
     status_of_payment: statusOfPayment,
     prn_status: resolveEffectivePrnStatus(
       prn,
@@ -550,7 +570,7 @@ export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
     department: String(raw?.department ?? meta.department ?? 'Banking & Securities').trim(),
     assigned_lawyer_name: String(raw?.assigned_lawyer_name ?? meta.assigned_lawyer_name ?? '').trim(),
     assigned_lawyer_id: String(raw?.assigned_lawyer_id ?? meta.assigned_lawyer_id ?? '').trim(),
-    metadata: cleanMeta,
+    metadata: normalizedMeta,
     created_at: created,
     updated_at: updated,
   };
@@ -596,6 +616,7 @@ function buildOpbPbPayload(record: Record<string, any>): Record<string, any> {
     vat_18: norm.vat_18,
     grand_total: norm.grand_total,
     amount_paid: norm.amount_paid,
+    due_balance: norm.due_balance,
     status_of_payment: norm.status_of_payment,
     prn_status: norm.prn_status || '',
     date_of_payment: norm.date_of_payment,
@@ -606,11 +627,18 @@ function buildOpbPbPayload(record: Record<string, any>): Record<string, any> {
     assigned_lawyer_id: norm.assigned_lawyer_id || '',
   };
 
+  const normalizedHistory = normalizePaymentHistory(
+    existingMeta.payment_history ?? record?.payment_history ?? norm.metadata?.payment_history,
+    norm.grand_total,
+    norm.amount_paid
+  );
+
   return {
     ...structuredFields,
     metadata: {
       ...cleanMeta,
       ...structuredFields,
+      payment_history: normalizedHistory,
     },
   };
 }
@@ -704,7 +732,7 @@ async function safeOpbPbMutation(
 
 // Slim field projections excluding heavy `metadata` JSON blob for list/page/summary queries
 export const OPB_LIST_FIELDS =
-  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,type_of_mortgage,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,status_of_payment,prn_status,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
+  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,type_of_mortgage,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,due_balance,status_of_payment,prn_status,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
 
 export const OPB_SUMMARY_FIELDS =
   'id,loan_amount,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,prn_status,created,updated';
@@ -2146,9 +2174,14 @@ export const OpbMortgageService = {
       }
     }
 
+    const mergedMeta = {
+      ...parseMetaObj(cachedRecord?.metadata),
+      ...parseMetaObj(normalizedUpdates.metadata),
+    };
     const merged = normalizeOpbRecord({
       ...(cachedRecord || {}),
       ...normalizedUpdates,
+      metadata: mergedMeta,
       id,
       bank_name: OPB_BANK_NAME,
       client_bank_name: OPB_BANK_NAME,

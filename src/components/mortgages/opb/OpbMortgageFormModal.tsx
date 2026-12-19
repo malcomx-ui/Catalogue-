@@ -31,6 +31,15 @@ import {
 } from '../../../utils/mortgagePeriod';
 import { formatMortgageDuplicateMessage } from '../../../utils/mortgageDuplicate';
 import {
+  MortgagePaymentHistoryEntry,
+  computeDueBalance,
+  deriveStrictPaymentStatusFromAmounts,
+  extractRecordPaymentHistory,
+  getLatestPaymentDate,
+  reconcilePaymentHistoryOnSave,
+} from '../../../utils/mortgagePayment';
+import { PartialPaymentTracker } from '../shared/PartialPaymentTracker';
+import {
   DEFAULT_FIRM_BRANCHES,
   canUserAccessMortgageBank,
 } from '../banks/bankConfigs';
@@ -312,6 +321,19 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
   const [amountPaid, setAmountPaid] = useState<string>(() =>
     toNumericInputString(initialRecord?.amount_paid)
   );
+  const [paymentHistory, setPaymentHistory] = useState<MortgagePaymentHistoryEntry[]>(() =>
+    extractRecordPaymentHistory(initialRecord)
+  );
+  const [paymentHistoryTouched, setPaymentHistoryTouched] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (paymentHistoryTouched) return;
+    const hydrated = extractRecordPaymentHistory(initialRecord);
+    if (hydrated.length > 0) {
+      setPaymentHistory(hydrated);
+    }
+  }, [initialRecord?.id, initialRecord?.metadata, paymentHistoryTouched]);
+
   const [statusOfPayment, setStatusOfPayment] = useState<OpbPaymentStatus>(() =>
     normalizeOpbPaymentStatus(
       initialRecord?.status_of_payment ?? initialRecord?.payment_status,
@@ -415,12 +437,29 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
     setLoading(true);
 
     const resolvedAmountPaid = cleanFloat(amountPaid);
-    const normalizedPaymentStatus = normalizeOpbPaymentStatus(
-      statusOfPayment,
-      resolvedAmountPaid,
-      effectiveGrandTotal,
-      dateOfPayment
-    );
+    const reconciledHistory = reconcilePaymentHistoryOnSave({
+      existingHistory: paymentHistory,
+      previousAmountPaid: cleanFloat(initialRecord?.amount_paid),
+      previousDateOfPayment: initialRecord?.date_of_payment,
+      nextAmountPaid: resolvedAmountPaid,
+      grandTotal: effectiveGrandTotal,
+      dateOfPayment: dateOfPayment || '',
+      recordedBy: currentUser?.name || effectiveUser?.name || '',
+    });
+    const syncedDateOfPayment =
+      dateOfPayment || getLatestPaymentDate(reconciledHistory, '');
+    const resolvedDueBalance = computeDueBalance(effectiveGrandTotal, resolvedAmountPaid);
+    const amountPaidChanged =
+      Math.abs(resolvedAmountPaid - cleanFloat(initialRecord?.amount_paid)) > 0.001 ||
+      paymentHistoryTouched;
+    const normalizedPaymentStatus = amountPaidChanged
+      ? deriveStrictPaymentStatusFromAmounts(resolvedAmountPaid, effectiveGrandTotal)
+      : normalizeOpbPaymentStatus(
+          statusOfPayment,
+          resolvedAmountPaid,
+          effectiveGrandTotal,
+          syncedDateOfPayment
+        );
     const resolvedMortgageType = normalizeOpbTypeOfMortgage(typeOfMortgage);
 
     const effectiveInstructionDate = dateOfReceipt || new Date().toISOString().slice(0, 10);
@@ -430,6 +469,10 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
       initialRecord?.month_sheet,
       initialRecord?.record_year
     );
+    const existingMeta =
+      initialRecord?.metadata && typeof initialRecord.metadata === 'object'
+        ? initialRecord.metadata
+        : {};
 
     const payload: Record<string, any> = {
       bank_name: OPB_BANK_NAME,
@@ -457,9 +500,10 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
       vat_18: effectiveVat,
       grand_total: effectiveGrandTotal,
       amount_paid: resolvedAmountPaid,
+      due_balance: resolvedDueBalance,
       status_of_payment: normalizedPaymentStatus,
       prn_status: resolveEffectivePrnStatus(trimmedPrn, prnStatus),
-      date_of_payment: dateOfPayment || '',
+      date_of_payment: syncedDateOfPayment,
       date_of_return: dateOfReturn || '',
       comments: comments.trim(),
       department: initialRecord?.department || 'Banking & Securities',
@@ -468,6 +512,12 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
       assigned_lawyer_id:
         initialRecord?.assigned_lawyer_id ||
         (currentUser?.id && !String(currentUser.id).startsWith('user-') ? currentUser.id : ''),
+      metadata: {
+        ...existingMeta,
+        due_balance: resolvedDueBalance,
+        status_of_payment: normalizedPaymentStatus,
+        payment_history: reconciledHistory,
+      },
     };
 
     try {
@@ -1213,11 +1263,38 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                     step="any"
                     placeholder="0"
                     value={amountPaid}
-                    onChange={(e) => setAmountPaid(e.target.value)}
+                    onChange={(e) => {
+                      setAmountPaid(e.target.value);
+                      setStatusOfPayment(
+                        deriveStrictPaymentStatusFromAmounts(
+                          cleanFloat(e.target.value),
+                          effectiveGrandTotal
+                        )
+                      );
+                    }}
                     className="w-full text-right bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 font-mono tabular-nums font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
               </div>
+
+              <PartialPaymentTracker
+                grandTotal={effectiveGrandTotal}
+                amountPaid={cleanFloat(amountPaid)}
+                dateOfPayment={dateOfPayment}
+                paymentStatusLabel={statusOfPayment}
+                paymentHistory={paymentHistory}
+                disabled={!canModifyRecord}
+                recordedBy={currentUser?.name || effectiveUser?.name || ''}
+                onPaymentStateChange={(next) => {
+                  setPaymentHistoryTouched(true);
+                  setPaymentHistory(next.paymentHistory);
+                  setAmountPaid(next.amountPaid > 0 ? String(next.amountPaid) : '');
+                  setDateOfPayment(next.dateOfPayment);
+                  setStatusOfPayment(
+                    deriveStrictPaymentStatusFromAmounts(next.amountPaid, effectiveGrandTotal)
+                  );
+                }}
+              />
             </div>
 
             {/* Section 4: Payment Status, Settlement Dates & Comments / Remarks */}
