@@ -84,6 +84,38 @@ const escapeCsvCell = (val: string | number | null | undefined): string => {
   return raw;
 };
 
+const resolveFtbPaymentStatus = (
+  rec: FtbMortgageRecord
+): 'Paid' | 'Partially Paid' | 'Unpaid' => {
+  const raw = String(
+    rec.status_of_payment ??
+      rec.payment_status ??
+      rec.metadata?.status_of_payment ??
+      rec.metadata?.payment_status ??
+      ''
+  )
+    .trim()
+    .toLowerCase();
+  if (raw === 'paid' || raw === 'fully paid' || raw === 'settled') return 'Paid';
+  if (
+    raw === 'partially paid' ||
+    raw === 'partial' ||
+    raw === 'part paid' ||
+    raw === 'partially_paid' ||
+    raw.includes('partial')
+  ) {
+    return 'Partially Paid';
+  }
+  if (raw === 'unpaid' || raw === 'not paid' || raw === 'pending payment') return 'Unpaid';
+  const amountPaid = Number(rec.amount_paid || 0);
+  const grandTotal = Number(rec.grand_total || 0);
+  if (amountPaid > 0) {
+    return grandTotal > 0 && amountPaid < grandTotal ? 'Partially Paid' : 'Paid';
+  }
+  if (String(rec.date_of_payment || '').trim()) return 'Paid';
+  return 'Unpaid';
+};
+
 export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
   currentUser,
   onBack,
@@ -1207,13 +1239,19 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                     Date of Instruction
                   </th>
                   <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
-                    PRN
+                    Borrower / Client Name &amp; Description
                   </th>
                   <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
-                    Borrower Name &amp; Description
+                    Type of Mortgage
                   </th>
                   <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap tabular-nums">
                     Loan Amount
+                  </th>
+                  <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                    PRN
+                  </th>
+                  <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
+                    PRN Status
                   </th>
                   <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap tabular-nums">
                     Grand Total
@@ -1222,13 +1260,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                     Amount Paid
                   </th>
                   <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
-                    Period
-                  </th>
-                  <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
-                    Status
-                  </th>
-                  <th className="py-3 px-4 font-semibold text-left align-top whitespace-normal">
-                    PRN Status
+                    Status of Payment
                   </th>
                   {canMutate && (
                     <th className="py-3 px-4 font-semibold text-right align-top whitespace-nowrap">
@@ -1248,6 +1280,21 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                     : rawInstructionDate;
 
                   const prnParts = splitFtbPrns(rec.prn);
+                  const mortgageType = String(
+                    rec.type_of_mortgage ||
+                      rec.mortgage_type ||
+                      rec.metadata?.type_of_mortgage ||
+                      rec.metadata?.mortgage_type ||
+                      ''
+                  ).trim();
+                  const prnStatus = extractRecordPrnStatus(rec);
+                  const paymentStatus = resolveFtbPaymentStatus(rec);
+                  const statusColorClass =
+                    paymentStatus === 'Paid'
+                      ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                      : paymentStatus === 'Partially Paid'
+                        ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                        : 'text-rose-700 dark:text-rose-400 font-semibold';
 
                   return (
                     <tr
@@ -1269,19 +1316,6 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                       <td className="py-3 px-4 text-left align-top font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-normal break-words min-w-[108px] max-w-[140px]">
                         {formattedInstructionDate || '-'}
                       </td>
-                      <td className="py-3 px-4 text-left align-top font-mono tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] whitespace-normal break-words min-w-[130px] max-w-[190px]">
-                        {prnParts.length > 0 ? (
-                          <div className="flex flex-col items-start gap-0.5">
-                            {prnParts.map((part, prnIdx) => (
-                              <span key={`${rec.id}-prn-${prnIdx}`} className="break-words leading-snug">
-                                {part}
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          '-'
-                        )}
-                      </td>
                       <td className="py-3 px-4 text-left align-top whitespace-normal break-words min-w-[200px] max-w-[320px]">
                         <div className="font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug break-words">
                           {rec.borrower_name || '-'}
@@ -1297,8 +1331,39 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                           </div>
                         )}
                       </td>
+                      <td className="py-3 px-4 text-left align-top text-[#1D2D3E] dark:text-[#EAECEE] whitespace-normal break-words min-w-[130px] max-w-[190px]">
+                        {mortgageType || '-'}
+                      </td>
                       <td className="py-3 px-4 text-right align-top font-mono tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
                         {formatUgx(rec.loan_amount)}
+                      </td>
+                      <td className="py-3 px-4 text-left align-top font-mono tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] whitespace-normal break-words min-w-[130px] max-w-[190px]">
+                        {prnParts.length > 0 ? (
+                          <div className="flex flex-col items-start gap-0.5">
+                            {prnParts.map((part, prnIdx) => (
+                              <span key={`${rec.id}-prn-${prnIdx}`} className="break-words leading-snug">
+                                {part}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          '-'
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-left align-top whitespace-normal break-words min-w-[110px] max-w-[150px]">
+                        {prnStatus ? (
+                          <span
+                            className={
+                              prnStatus === 'Verified'
+                                ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                : 'text-amber-700 dark:text-amber-400 font-semibold'
+                            }
+                          >
+                            {prnStatus}
+                          </span>
+                        ) : (
+                          <span className="text-[#556B82] dark:text-[#8A9DB2]">-</span>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right align-top font-mono tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
                         {formatUgx(rec.grand_total)}
@@ -1306,30 +1371,10 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                       <td className="py-3 px-4 text-right align-top font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                         {formatUgx(rec.amount_paid)}
                       </td>
-                      <td className="py-3 px-4 text-left align-top font-mono tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-normal break-words min-w-[96px]">
-                        {[rec.month_sheet, rec.record_year].filter(Boolean).join(' ') || '-'}
-                      </td>
-                      <td className="py-3 px-4 text-left align-top text-[#1D2D3E] dark:text-[#EAECEE] whitespace-normal break-words min-w-[110px] max-w-[150px]">
-                        {rec.status || 'Active'}
-                      </td>
-                      <td className="py-3 px-4 text-left align-top whitespace-normal break-words min-w-[130px] max-w-[160px]">
-                        {(() => {
-                          const prnStatus = extractRecordPrnStatus(rec);
-                          if (!prnStatus) {
-                            return <span className="text-[#556B82] dark:text-[#8A9DB2]">-</span>;
-                          }
-                          return (
-                            <span
-                              className={
-                                prnStatus === 'Verified'
-                                  ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
-                                  : 'text-amber-700 dark:text-amber-400 font-semibold'
-                              }
-                            >
-                              {prnStatus}
-                            </span>
-                          );
-                        })()}
+                      <td
+                        className={`py-3 px-4 text-left align-top whitespace-normal break-words min-w-[115px] max-w-[155px] ${statusColorClass}`}
+                      >
+                        {paymentStatus}
                       </td>
                       {canMutate && (
                         <td
