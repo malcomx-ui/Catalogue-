@@ -58,12 +58,14 @@ export type SuperuserAuthStatus = 'authenticated' | 'env_missing' | 'auth_failed
 
 export interface CollectionBootstrapDetail {
   ok: boolean;
+  status: 'created' | 'existing' | 'failed';
   created?: boolean;
   upToDate?: boolean;
   addedFields: string[];
   addedIndexes: string[];
   rulesUpdated?: boolean;
   missingFields: string[];
+  warnings?: string[];
   error?: string;
 }
 
@@ -106,6 +108,10 @@ export interface MailBootstrapResponse {
     mailAccounts: CollectionBootstrapDetail | null;
     emailMessages: CollectionBootstrapDetail | null;
   } | null;
+  collections?: {
+    mail_accounts: CollectionBootstrapDetail;
+    email_messages: CollectionBootstrapDetail;
+  };
   missingCollections?: string[];
   missingFields?: {
     mail_accounts: string[];
@@ -684,6 +690,7 @@ export const MailService = {
       superuserError: data.superuserError,
       storage: data.storage as MailStorageStatus,
       bootstrapResult: data.bootstrapResult ?? null,
+      collections: data.collections,
       missingCollections: data.missingCollections,
       missingFields: data.missingFields,
       schemaImportJson: data.schemaImportJson,

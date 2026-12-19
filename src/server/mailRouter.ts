@@ -38,12 +38,14 @@ export type SuperuserAuthStatus = 'authenticated' | 'env_missing' | 'auth_failed
 
 export interface CollectionBootstrapDetail {
   ok: boolean;
+  status: 'created' | 'existing' | 'failed';
   created?: boolean;
   upToDate?: boolean;
   addedFields: string[];
   addedIndexes: string[];
   rulesUpdated?: boolean;
   missingFields: string[];
+  warnings?: string[];
   error?: string;
 }
 
@@ -168,6 +170,16 @@ export interface MailRouterDeps {
   writeDatabase: (data: any) => boolean;
   pocketbaseUrl?: string;
   clearMissingCollection?: (collection: string) => void;
+  ensureMailCollections?: (
+    pbUrl?: string,
+    options?: { timeoutMs?: number }
+  ) => Promise<{
+    ok: boolean;
+    superuserAuthStatus: SuperuserAuthStatus;
+    superuserError?: string;
+    mailAccounts: CollectionBootstrapDetail | null;
+    emailMessages: CollectionBootstrapDetail | null;
+  }>;
 }
 
 // ============================================================================
@@ -563,8 +575,14 @@ function redactMailAccount(acc: MailAccountRecord) {
 // PocketBase Collection Bootstrap (Fail-Soft, Non-Blocking)
 // ============================================================================
 
-const MAIL_SUPER_ADMIN_RULE =
-  "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.email = 'infosightug@gmail.com') && @request.auth.email != 'charlesmuhumuza@mkadvocates.ug'";
+// Lock API rules to null (server-only) so browser clients cannot bypass /api/mail/* Super Admin checks.
+const MAIL_SERVER_ONLY_RULES = {
+  listRule: null,
+  viewRule: null,
+  createRule: null,
+  updateRule: null,
+  deleteRule: null,
+} as const;
 
 const MAIL_ACCOUNTS_FIELDS = [
   { name: 'owner_user_id', type: 'text', required: false },
@@ -654,11 +672,7 @@ function buildCollectionExportEntry(
     name,
     type: 'base',
     system: false,
-    listRule: MAIL_SUPER_ADMIN_RULE,
-    viewRule: MAIL_SUPER_ADMIN_RULE,
-    createRule: MAIL_SUPER_ADMIN_RULE,
-    updateRule: MAIL_SUPER_ADMIN_RULE,
-    deleteRule: MAIL_SUPER_ADMIN_RULE,
+    ...MAIL_SERVER_ONLY_RULES,
     fields: [
       ...fieldsDef.map((def) => ({
         name: def.name,
@@ -720,6 +734,7 @@ async function ensureSinglePbCollection(
   timeoutMs = 5000
 ): Promise<CollectionBootstrapDetail> {
   const allExpectedNames = fieldsDef.map((f) => f.name);
+  const warnings: string[] = [];
   try {
     const existingRes = await pbRequest<any>(`/api/collections/${encodeURIComponent(name)}`, {
       method: 'GET',
@@ -727,15 +742,14 @@ async function ensureSinglePbCollection(
       timeoutMs,
     });
 
-    const rules = {
-      listRule: MAIL_SUPER_ADMIN_RULE,
-      viewRule: MAIL_SUPER_ADMIN_RULE,
-      createRule: MAIL_SUPER_ADMIN_RULE,
-      updateRule: MAIL_SUPER_ADMIN_RULE,
-      deleteRule: MAIL_SUPER_ADMIN_RULE,
-    };
+    const rules = { ...MAIL_SERVER_ONLY_RULES };
 
     if (!existingRes.ok && existingRes.status === 404) {
+      const v23Fields = [
+        ...fieldsDef,
+        { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
+        { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true },
+      ];
       let createRes = await pbRequest<any>('/api/collections', {
         method: 'POST',
         token: suToken,
@@ -744,15 +758,31 @@ async function ensureSinglePbCollection(
           name,
           type: 'base',
           ...rules,
-          fields: [
-            ...fieldsDef,
-            { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
-            { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true },
-          ],
+          fields: v23Fields,
           indexes,
         },
       });
-      // Fallback for PocketBase <= 0.22 schema format
+      // If an index caused a 400 on creation, retry creating the base collection without indexes and log a non-fatal warning
+      let createdIndexes = [...indexes];
+      if (!createRes.ok && createRes.status === 400 && indexes.length > 0) {
+        const warnMsg = `[PocketBase Mail] Index rejected while creating "${name}", retrying without indexes: ${createRes.error || 'HTTP 400'}`;
+        console.warn(warnMsg);
+        warnings.push(`Created "${name}" without initial indexes (${createRes.error || 'HTTP 400'}).`);
+        createdIndexes = [];
+        createRes = await pbRequest<any>('/api/collections', {
+          method: 'POST',
+          token: suToken,
+          timeoutMs,
+          body: {
+            name,
+            type: 'base',
+            ...rules,
+            fields: v23Fields,
+            indexes: [],
+          },
+        });
+      }
+      // Fallback for older PocketBase schema format (<= v0.22)
       if (!createRes.ok && createRes.status === 400) {
         createRes = await pbRequest<any>('/api/collections', {
           method: 'POST',
@@ -768,34 +798,39 @@ async function ensureSinglePbCollection(
               required: Boolean(def.required),
               options: def.max ? { max: def.max } : {},
             })),
-            indexes,
+            indexes: createdIndexes,
           },
         });
       }
       if (!createRes.ok) {
         return {
           ok: false,
+          status: 'failed',
           created: false,
           addedFields: [],
           addedIndexes: [],
           missingFields: allExpectedNames,
+          warnings: warnings.length > 0 ? warnings : undefined,
           error: createRes.error || `Failed to create ${name} (HTTP ${createRes.status}).`,
         };
       }
       return {
         ok: true,
+        status: 'created',
         created: true,
         upToDate: false,
         addedFields: allExpectedNames,
-        addedIndexes: [...indexes],
+        addedIndexes: createdIndexes,
         rulesUpdated: true,
         missingFields: [],
+        warnings: warnings.length > 0 ? warnings : undefined,
       };
     }
 
     if (!existingRes.ok || !existingRes.data) {
       return {
         ok: false,
+        status: 'failed',
         addedFields: [],
         addedIndexes: [],
         missingFields: allExpectedNames,
@@ -804,6 +839,7 @@ async function ensureSinglePbCollection(
     }
 
     const col = existingRes.data;
+    const colEndpoint = `/api/collections/${encodeURIComponent(col.id || name)}`;
     const usesV23Fields = Array.isArray(col.fields);
     const currentList: any[] = usesV23Fields
       ? col.fields.map((f: any) => ({ ...f }))
@@ -816,11 +852,13 @@ async function ensureSinglePbCollection(
       if (nm) byName.set(nm, f);
     });
 
+    const missingDefs: Array<{ name: string; type: string; required: boolean; max?: number }> = [];
     const addedFields: string[] = [];
     let fieldLimitUpdated = false;
     for (const def of fieldsDef) {
       const existing = byName.get(def.name);
       if (!existing) {
+        missingDefs.push(def);
         const nextField = usesV23Fields
           ? { ...def }
           : {
@@ -866,40 +904,37 @@ async function ensureSinglePbCollection(
       ? col.indexes.map((s: any) => String(s || '')).filter(Boolean)
       : [];
     const existingIndexKeys = new Set(existingIndexes.map(normalizeSqlIndexKey));
-    const addedIndexes: string[] = [];
+    const missingIndexes: string[] = [];
     const mergedIndexes = [...existingIndexes];
     for (const idxSql of indexes) {
       const key = normalizeSqlIndexKey(idxSql);
       if (!existingIndexKeys.has(key)) {
         mergedIndexes.push(idxSql);
         existingIndexKeys.add(key);
-        addedIndexes.push(idxSql);
+        missingIndexes.push(idxSql);
       }
     }
 
+    // Compare rules strictly against null (server-only lock)
     let rulesChanged = false;
-    const patchBody: Record<string, any> = usesV23Fields
-      ? { fields: currentList }
-      : { schema: currentList };
-    if (addedIndexes.length > 0) {
-      patchBody.indexes = mergedIndexes;
-    }
+    const rulesPatch: Record<string, null> = {};
     (Object.keys(rules) as Array<keyof typeof rules>).forEach((rk) => {
-      if (String(col[rk] ?? '') !== String(rules[rk])) {
-        patchBody[rk] = rules[rk];
+      if ((col[rk] ?? null) !== null) {
+        rulesPatch[rk] = null;
         rulesChanged = true;
       }
     });
 
     if (
       addedFields.length === 0 &&
-      addedIndexes.length === 0 &&
+      missingIndexes.length === 0 &&
       !rulesChanged &&
       !fieldLimitUpdated &&
       !autodateAdded
     ) {
       return {
         ok: true,
+        status: 'existing',
         created: false,
         upToDate: true,
         addedFields: [],
@@ -909,29 +944,134 @@ async function ensureSinglePbCollection(
       };
     }
 
-    const patchRes = await pbRequest<any>(`/api/collections/${encodeURIComponent(col.id || name)}`, {
+    const patchBody: Record<string, any> = usesV23Fields
+      ? { fields: currentList, ...rulesPatch }
+      : { schema: currentList, ...rulesPatch };
+    if (missingIndexes.length > 0) {
+      patchBody.indexes = mergedIndexes;
+    }
+
+    const patchRes = await pbRequest<any>(colEndpoint, {
       method: 'PATCH',
       token: suToken,
       body: patchBody,
       timeoutMs,
     });
 
+    if (patchRes.ok) {
+      return {
+        ok: true,
+        status: 'existing',
+        created: false,
+        upToDate: false,
+        addedFields,
+        addedIndexes: missingIndexes,
+        rulesUpdated: rulesChanged,
+        missingFields: [],
+      };
+    }
+
+    // Safe non-fatal fallback reconciliation if a field or index was rejected on the existing collection
+    console.warn(
+      `[PocketBase Mail] Combined schema patch rejected for "${name}" (${patchRes.error || `HTTP ${patchRes.status}`}); attempting safe incremental reconciliation.`
+    );
+    warnings.push(`Combined patch rejected (${patchRes.error || `HTTP ${patchRes.status}`}); reconciled safely.`);
+
+    let finalRulesUpdated = false;
+    if (rulesChanged) {
+      const ruleRes = await pbRequest<any>(colEndpoint, {
+        method: 'PATCH',
+        token: suToken,
+        body: rulesPatch,
+        timeoutMs,
+      });
+      if (ruleRes.ok) {
+        finalRulesUpdated = true;
+      } else {
+        const w = `Could not lock API rules to server-only on "${name}": ${ruleRes.error || `HTTP ${ruleRes.status}`}`;
+        console.warn(`[PocketBase Mail] ${w}`);
+        warnings.push(w);
+      }
+    }
+
+    // Reconcile missing fields one by one starting from the original server list
+    const reconciledFields: string[] = [];
+    const stillMissingFields: string[] = [];
+    const baseList: any[] = usesV23Fields
+      ? (Array.isArray(col.fields) ? col.fields.map((f: any) => ({ ...f })) : [])
+      : (Array.isArray(col.schema) ? col.schema.map((f: any) => ({ ...f })) : []);
+
+    for (const def of missingDefs) {
+      const nextField = usesV23Fields
+        ? { ...def }
+        : {
+            name: def.name,
+            type: def.type,
+            required: Boolean(def.required),
+            options: def.max ? { max: def.max } : {},
+          };
+      const candidate = [...baseList, nextField];
+      const fRes = await pbRequest<any>(colEndpoint, {
+        method: 'PATCH',
+        token: suToken,
+        body: usesV23Fields ? { fields: candidate } : { schema: candidate },
+        timeoutMs,
+      });
+      if (fRes.ok) {
+        baseList.push(nextField);
+        reconciledFields.push(def.name);
+      } else {
+        stillMissingFields.push(def.name);
+        const w = `Skipped rejected field "${def.name}" on "${name}": ${fRes.error || `HTTP ${fRes.status}`}`;
+        console.warn(`[PocketBase Mail] ${w}`);
+        warnings.push(w);
+      }
+    }
+
+    // Reconcile missing indexes individually so a rejected index never blocks others
+    const reconciledIndexes: string[] = [];
+    const workingIndexes = [...existingIndexes];
+    for (const idxSql of missingIndexes) {
+      const candidateIdx = [...workingIndexes, idxSql];
+      const idxRes = await pbRequest<any>(colEndpoint, {
+        method: 'PATCH',
+        token: suToken,
+        body: { indexes: candidateIdx },
+        timeoutMs,
+      });
+      if (idxRes.ok) {
+        workingIndexes.push(idxSql);
+        reconciledIndexes.push(idxSql);
+      } else {
+        const w = `Skipped rejected index on "${name}": ${idxSql} (${idxRes.error || `HTTP ${idxRes.status}`})`;
+        console.warn(`[PocketBase Mail] ${w}`);
+        warnings.push(w);
+      }
+    }
+
+    const partialOk = stillMissingFields.length === 0;
     return {
-      ok: patchRes.ok,
+      ok: partialOk,
+      status: 'existing',
       created: false,
       upToDate: false,
-      addedFields: patchRes.ok ? addedFields : [],
-      addedIndexes: patchRes.ok ? addedIndexes : [],
-      rulesUpdated: patchRes.ok ? rulesChanged : false,
-      missingFields: patchRes.ok ? [] : addedFields,
-      error: patchRes.ok ? undefined : patchRes.error || `Failed to patch ${name} (HTTP ${patchRes.status}).`,
+      addedFields: reconciledFields,
+      addedIndexes: reconciledIndexes,
+      rulesUpdated: finalRulesUpdated,
+      missingFields: stillMissingFields,
+      warnings: warnings.length > 0 ? warnings : undefined,
+      error: partialOk
+        ? undefined
+        : `Existing collection "${name}" could not add field(s): ${stillMissingFields.join(', ')}.`,
     };
   } catch (err: any) {
     return {
       ok: false,
+      status: 'failed',
       addedFields: [],
       addedIndexes: [],
       missingFields: allExpectedNames,
+      warnings: warnings.length > 0 ? warnings : undefined,
       error: err?.message || `Failed to sync ${name} schema.`,
     };
   }
@@ -1238,12 +1378,12 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       backend = 'missing_collections';
       lastError = `Missing PocketBase collection(s): ${missingCollections.join(', ')}.`;
       message = suToken
-        ? `PocketBase collection(s) missing (${missingCollections.join(', ')}). Click Provision Collections to auto-create them with all fields, indexes, and Super Admin rules.`
+        ? `PocketBase collection(s) missing (${missingCollections.join(', ')}). Click Provision Collections to auto-create them with server-only locked API rules.`
         : `PocketBase collection(s) missing (${missingCollections.join(', ')}). ${suDiag.superuserError || `Import the schema JSON in PocketBase Admin (${pocketbaseAdminUrl}).`}`;
     } else if (authBlocked) {
       backend = 'auth_blocked';
-      lastError = accProbe.error || msgProbe.error || 'PocketBase API rules blocked access.';
-      message = `PocketBase API rules blocked access to mail_accounts / email_messages. Verify Super Admin rules in PocketBase Admin (${pocketbaseAdminUrl}) or configure server superuser credentials.`;
+      lastError = accProbe.error || msgProbe.error || 'PocketBase API rules are locked (server-only).';
+      message = `mail_accounts / email_messages are locked to server-only access. Configure POCKETBASE_ADMIN_EMAIL & POCKETBASE_ADMIN_PASSWORD on the server so /api/mail/* can authenticate via PocketBase _superusers.`;
     } else if (unreachable || !mailAccountsReady || !emailMessagesReady) {
       backend = 'unreachable';
       lastError = accProbe.error || msgProbe.error || 'Unable to reach PocketBase.';
@@ -1986,35 +2126,55 @@ export function createMailRouter(deps: MailRouterDeps): Router {
     }
   });
 
-  // 0b. POST /api/mail/bootstrap (Idempotent Super-Admin-only PocketBase collection provisioning + safe diagnostics)
+  // 0b. POST /api/mail/bootstrap (Idempotent Super-Admin-only PocketBase collection provisioning + created/existing status)
   router.post('/bootstrap', async (req: Request, res: Response) => {
     try {
       const callerToken = (req as any).mailCallerToken as string;
-      const suToken = await deps.getPbSuperuserToken({ timeoutMs: 6000 });
-      const suDiag = await resolveSuperuserDiagnostics(suToken);
+      let suAuthStatus: SuperuserAuthStatus = 'env_missing';
+      let suError: string | undefined;
       let bootstrapResult: {
         ok: boolean;
         mailAccounts: CollectionBootstrapDetail | null;
         emailMessages: CollectionBootstrapDetail | null;
       } | null = null;
+      let hasSuToken = false;
 
-      if (suToken) {
-        bootstrapResult = await bootstrapMailCollections(deps.pbRequest, suToken, { timeoutMs: 7000 });
-        if (bootstrapResult?.mailAccounts?.ok) deps.clearMissingCollection?.(MAIL_ACCOUNTS_COLLECTION);
-        if (bootstrapResult?.emailMessages?.ok) deps.clearMissingCollection?.(EMAIL_MESSAGES_COLLECTION);
+      if (deps.ensureMailCollections) {
+        const ensured = await deps.ensureMailCollections(pocketbaseUrl, { timeoutMs: 7000 });
+        suAuthStatus = ensured.superuserAuthStatus;
+        suError = ensured.superuserError;
+        hasSuToken = ensured.superuserAuthStatus === 'authenticated';
+        if (hasSuToken) {
+          bootstrapResult = {
+            ok: ensured.ok,
+            mailAccounts: ensured.mailAccounts,
+            emailMessages: ensured.emailMessages,
+          };
+        }
+      } else {
+        const suToken = await deps.getPbSuperuserToken({ timeoutMs: 6000 });
+        const suDiag = await resolveSuperuserDiagnostics(suToken);
+        suAuthStatus = suDiag.superuserAuthStatus;
+        suError = suDiag.superuserError;
+        hasSuToken = Boolean(suToken);
+        if (suToken) {
+          bootstrapResult = await bootstrapMailCollections(deps.pbRequest, suToken, { timeoutMs: 7000 });
+          if (bootstrapResult?.mailAccounts?.ok) deps.clearMissingCollection?.(MAIL_ACCOUNTS_COLLECTION);
+          if (bootstrapResult?.emailMessages?.ok) deps.clearMissingCollection?.(EMAIL_MESSAGES_COLLECTION);
+        }
       }
 
       const storage = await inspectMailStorage(callerToken, { autoBootstrap: false });
-      const provisioned = Boolean(suToken && bootstrapResult?.ok);
+      const provisioned = Boolean(hasSuToken && bootstrapResult?.ok);
       const ready =
         storage.mailAccountsReady &&
         storage.emailMessagesReady &&
         !storage.hasSchemaDrift;
 
       let errorMessage: string | undefined;
-      if (!suToken) {
+      if (!hasSuToken) {
         errorMessage =
-          suDiag.superuserError ||
+          suError ||
           'PocketBase superuser credentials are required for automatic collection creation. Use the copyable schema JSON in PocketBase Admin.';
       } else if (bootstrapResult && !bootstrapResult.ok) {
         const errs = [
@@ -2034,11 +2194,27 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       }
 
       return res.json({
-        success: ready && (provisioned || Boolean(suToken)),
+        success: ready && (provisioned || hasSuToken),
         provisioned,
         ready,
-        superuserAuthStatus: suDiag.superuserAuthStatus,
-        superuserError: suDiag.superuserError,
+        superuserAuthStatus: suAuthStatus,
+        superuserError: suError,
+        collections: {
+          mail_accounts: bootstrapResult?.mailAccounts || {
+            ok: storage.mailAccountsReady,
+            status: storage.mailAccountsReady ? 'existing' : 'failed',
+            addedFields: [],
+            addedIndexes: [],
+            missingFields: storage.missingFields.mail_accounts,
+          },
+          email_messages: bootstrapResult?.emailMessages || {
+            ok: storage.emailMessagesReady,
+            status: storage.emailMessagesReady ? 'existing' : 'failed',
+            addedFields: [],
+            addedIndexes: [],
+            missingFields: storage.missingFields.email_messages,
+          },
+        },
         storage,
         bootstrapResult,
         missingCollections: storage.missingCollections,
@@ -2053,6 +2229,22 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         provisioned: false,
         ready: false,
         superuserAuthStatus: hasSuperuserEnvConfigured() ? 'auth_failed' : 'env_missing',
+        collections: {
+          mail_accounts: {
+            ok: false,
+            status: 'failed',
+            addedFields: [],
+            addedIndexes: [],
+            missingFields: MAIL_ACCOUNTS_FIELDS.map((f) => f.name),
+          },
+          email_messages: {
+            ok: false,
+            status: 'failed',
+            addedFields: [],
+            addedIndexes: [],
+            missingFields: EMAIL_MESSAGES_FIELDS.map((f) => f.name),
+          },
+        },
         missingCollections: [MAIL_ACCOUNTS_COLLECTION, EMAIL_MESSAGES_COLLECTION],
         missingFields: {
           mail_accounts: MAIL_ACCOUNTS_FIELDS.map((f) => f.name),

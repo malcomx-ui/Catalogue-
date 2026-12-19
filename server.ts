@@ -18922,6 +18922,152 @@ app.delete('/api/requisitions/:id', (req: Request, res: Response) => {
   });
 });
 
+// Idempotent PocketBase mail collections bootstrap helper (server-only rules, non-blocking, clear diagnostics)
+async function ensureMailCollections(
+  pbUrl: string = POCKETBASE_URL,
+  options?: { timeoutMs?: number }
+): Promise<{
+  ok: boolean;
+  superuserAuthStatus: 'authenticated' | 'env_missing' | 'auth_failed';
+  superuserError?: string;
+  mailAccounts: {
+    ok: boolean;
+    status: 'created' | 'existing' | 'failed';
+    created?: boolean;
+    upToDate?: boolean;
+    addedFields: string[];
+    addedIndexes: string[];
+    rulesUpdated?: boolean;
+    missingFields: string[];
+    warnings?: string[];
+    error?: string;
+  } | null;
+  emailMessages: {
+    ok: boolean;
+    status: 'created' | 'existing' | 'failed';
+    created?: boolean;
+    upToDate?: boolean;
+    addedFields: string[];
+    addedIndexes: string[];
+    rulesUpdated?: boolean;
+    missingFields: string[];
+    warnings?: string[];
+    error?: string;
+  } | null;
+}> {
+  const cleanUrl = String(pbUrl || POCKETBASE_URL).replace(/\/+$/, '');
+  const timeoutMs = options?.timeoutMs ?? 6000;
+  const adminEmail = String(
+    process.env.POCKETBASE_ADMIN_EMAIL || process.env.PB_ADMIN_EMAIL || ''
+  ).trim();
+  const adminPassword = String(
+    process.env.POCKETBASE_ADMIN_PASSWORD || process.env.PB_ADMIN_PASSWORD || ''
+  ).trim();
+
+  if (!adminEmail || !adminPassword) {
+    return {
+      ok: false,
+      superuserAuthStatus: 'env_missing',
+      superuserError:
+        'POCKETBASE_ADMIN_EMAIL and POCKETBASE_ADMIN_PASSWORD are not configured on the server.',
+      mailAccounts: null,
+      emailMessages: null,
+    };
+  }
+
+  const scopedPbRequest = async <T = any>(
+    apiPath: string,
+    reqOpts: { method?: string; token?: string; body?: any; timeoutMs?: number } = {}
+  ): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> => {
+    if (cleanUrl === POCKETBASE_URL) {
+      return pbRequest<T>(apiPath, reqOpts);
+    }
+    const effectiveTimeoutMs =
+      typeof reqOpts.timeoutMs === 'number' && Number.isFinite(reqOpts.timeoutMs) && reqOpts.timeoutMs > 0
+        ? reqOpts.timeoutMs
+        : timeoutMs;
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), effectiveTimeoutMs);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const normalizedToken = String(reqOpts.token || '').replace(/^Bearer\s+/i, '').trim();
+      if (normalizedToken) headers.Authorization = normalizedToken;
+      const res = await fetch(`${cleanUrl}${apiPath}`, {
+        method: reqOpts.method || 'GET',
+        headers,
+        body: reqOpts.body !== undefined ? JSON.stringify(reqOpts.body) : undefined,
+        signal: controller.signal,
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status,
+          data: json,
+          error: json?.message || `PocketBase request failed (HTTP ${res.status})`,
+        };
+      }
+      return { ok: true, status: res.status, data: json };
+    } catch (err: any) {
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        error: err?.name === 'AbortError' ? `Timed out after ${effectiveTimeoutMs}ms.` : err?.message || 'Network error.',
+      };
+    } finally {
+      clearTimeout(tid);
+    }
+  };
+
+  let suToken: string | null = null;
+  let lastAuthErr = '';
+  if (cleanUrl === POCKETBASE_URL) {
+    suToken = await getPbSuperuserToken({ timeoutMs });
+  }
+  if (!suToken) {
+    for (const endpoint of [
+      '/api/collections/_superusers/auth-with-password',
+      '/api/admins/auth-with-password',
+    ]) {
+      const authRes = await scopedPbRequest<any>(endpoint, {
+        method: 'POST',
+        body: { identity: adminEmail, password: adminPassword },
+        timeoutMs,
+      });
+      if (authRes.ok && authRes.data?.token) {
+        suToken = String(authRes.data.token).replace(/^Bearer\s+/i, '').trim();
+        if (cleanUrl === POCKETBASE_URL) {
+          cachedPbSuperuserToken = { token: suToken, expiresAt: Date.now() + 10 * 60 * 1000 };
+        }
+        break;
+      }
+      lastAuthErr = authRes.error || `HTTP ${authRes.status}`;
+    }
+  }
+
+  if (!suToken) {
+    return {
+      ok: false,
+      superuserAuthStatus: 'auth_failed',
+      superuserError: `PocketBase _superusers authentication failed on ${cleanUrl} (${lastAuthErr || 'invalid credentials'}).`,
+      mailAccounts: null,
+      emailMessages: null,
+    };
+  }
+
+  const mailBoot = await bootstrapMailCollections(scopedPbRequest, suToken, { timeoutMs });
+  if (mailBoot.mailAccounts?.ok) knownMissingPbCollections.delete('mail_accounts');
+  if (mailBoot.emailMessages?.ok) knownMissingPbCollections.delete('email_messages');
+
+  return {
+    ok: mailBoot.ok,
+    superuserAuthStatus: 'authenticated',
+    mailAccounts: mailBoot.mailAccounts,
+    emailMessages: mailBoot.emailMessages,
+  };
+}
+
 // Super-Admin-Only cPanel IMAP/SMTP Mail Module (/api/mail/*)
 app.use(
   '/api/mail',
@@ -18929,6 +19075,7 @@ app.use(
     pbRequest,
     pbListCollectionWithMeta,
     getPbSuperuserToken,
+    ensureMailCollections,
     readDatabase,
     writeDatabase,
     pocketbaseUrl: POCKETBASE_URL,
@@ -18990,19 +19137,42 @@ app.use('/api', (_req: Request, res: Response) => {
 async function runStartupPocketBaseSync(): Promise<void> {
   const STARTUP_PB_TIMEOUT_MS = 5000;
   try {
+    // Run idempotent mail collection bootstrap with 1 short retry on transient failures
+    const runMailEnsure = async () => {
+      let result = await ensureMailCollections(POCKETBASE_URL, { timeoutMs: STARTUP_PB_TIMEOUT_MS });
+      if (!result.ok && result.superuserAuthStatus === 'authenticated') {
+        await new Promise((r) => setTimeout(r, 1500));
+        result = await ensureMailCollections(POCKETBASE_URL, { timeoutMs: STARTUP_PB_TIMEOUT_MS });
+      }
+      if (result.superuserAuthStatus !== 'authenticated') {
+        console.warn(
+          `[MK Central Core] Mail collections not auto-provisioned (${result.superuserAuthStatus}): ${result.superuserError || 'configure POCKETBASE_ADMIN_EMAIL & POCKETBASE_ADMIN_PASSWORD'}`
+        );
+      } else {
+        const accLabel = result.mailAccounts?.ok
+          ? `${result.mailAccounts.status}${result.mailAccounts.upToDate ? ' (ready)' : ''}`
+          : `failed (${result.mailAccounts?.error || 'unknown error'})`;
+        const msgLabel = result.emailMessages?.ok
+          ? `${result.emailMessages.status}${result.emailMessages.upToDate ? ' (ready)' : ''}`
+          : `failed (${result.emailMessages?.error || 'unknown error'})`;
+        console.log(
+          `[MK Central Core] Mail PocketBase collections status — mail_accounts: ${accLabel}, email_messages: ${msgLabel}`
+        );
+      }
+    };
+
     const suToken = await getPbSuperuserToken({ timeoutMs: STARTUP_PB_TIMEOUT_MS });
-    if (!suToken) return;
+    if (!suToken) {
+      await runMailEnsure();
+      return;
+    }
 
     await Promise.allSettled([
       syncFirmBranchesToPocketBase({ token: suToken, onlyIfMissing: true }),
       bootstrapFtbMortgagesCollection(suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
       bootstrapOpbMortgagesCollection(suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
       bootstrapMortgageAccessRequestsCollection(suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
-      bootstrapMailCollections(pbRequest, suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }).then((mailBoot) => {
-        if (mailBoot?.mailAccounts?.ok) knownMissingPbCollections.delete('mail_accounts');
-        if (mailBoot?.emailMessages?.ok) knownMissingPbCollections.delete('email_messages');
-        return mailBoot;
-      }),
+      runMailEnsure(),
     ]);
 
     const bootstrapTempPassword = String(

@@ -267,22 +267,22 @@ export const MailWorkspace: React.FC = () => {
       const res = await MailService.bootstrapStorage();
       setStorageStatus(res.storage);
       if (res.success && res.ready && res.storage.backend === 'pocketbase') {
-        const createdParts: string[] = [];
-        if (res.bootstrapResult?.mailAccounts?.created) createdParts.push('created mail_accounts');
-        if (res.bootstrapResult?.emailMessages?.created) createdParts.push('created email_messages');
+        const accStatus = res.collections?.mail_accounts?.status || (res.bootstrapResult?.mailAccounts?.created ? 'created' : 'existing');
+        const msgStatus = res.collections?.email_messages?.status || (res.bootstrapResult?.emailMessages?.created ? 'created' : 'existing');
         const addedFieldsCount =
           (res.bootstrapResult?.mailAccounts?.addedFields?.length || 0) +
           (res.bootstrapResult?.emailMessages?.addedFields?.length || 0);
         const addedIndexesCount =
           (res.bootstrapResult?.mailAccounts?.addedIndexes?.length || 0) +
           (res.bootstrapResult?.emailMessages?.addedIndexes?.length || 0);
-        const summary =
-          createdParts.length > 0
-            ? `Provisioned PocketBase mail storage (${createdParts.join(' & ')}).`
-            : addedFieldsCount > 0 || addedIndexesCount > 0
-              ? `Synced PocketBase mail schema (+${addedFieldsCount} fields, +${addedIndexesCount} indexes).`
-              : 'PocketBase mail collections, indexes, and Super Admin rules are up to date.';
-        setStatusNotice({ type: 'success', text: summary });
+        const extras =
+          addedFieldsCount > 0 || addedIndexesCount > 0
+            ? ` (+${addedFieldsCount} fields, +${addedIndexesCount} indexes)`
+            : '';
+        setStatusNotice({
+          type: 'success',
+          text: `PocketBase ready — mail_accounts: ${accStatus}, email_messages: ${msgStatus}${extras}.`,
+        });
         await loadAccounts();
       } else {
         setStatusNotice({
