@@ -25,6 +25,7 @@ import {
   PRN_PAYMENT_STATUS_OPTIONS,
   extractRecordPrnStatus,
   invalidateFtbMortgageCache,
+  pruneRecordFromFtbSwrCache,
   removeLocalFtbMortgageCacheById,
   splitFtbPrns,
 } from '../../../services/ftbMortgageService';
@@ -183,19 +184,34 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     activeBranchId,
   ]);
 
-  const hasActiveFilters = Boolean(
-    searchQuery.trim() ||
-      debouncedSearch ||
-      (!isBranchScopedViewer && filterMkOffice) ||
-      filterBankBranch ||
-      filterMonth ||
-      filterYear ||
-      filterPaymentStatusPrn ||
-      dateFrom ||
-      dateTo
+  const hasActiveFilters = useMemo(
+    () =>
+      Boolean(
+        searchQuery.trim() ||
+          debouncedSearch ||
+          (!isBranchScopedViewer && filterMkOffice) ||
+          filterBankBranch ||
+          filterMonth ||
+          filterYear ||
+          filterPaymentStatusPrn ||
+          dateFrom ||
+          dateTo
+      ),
+    [
+      searchQuery,
+      debouncedSearch,
+      isBranchScopedViewer,
+      filterMkOffice,
+      filterBankBranch,
+      filterMonth,
+      filterYear,
+      filterPaymentStatusPrn,
+      dateFrom,
+      dateTo,
+    ]
   );
 
-  const resetFilters = () => {
+  const resetFilters = useCallback(() => {
     setSearchQuery('');
     setDebouncedSearch('');
     setFilterMkOffice(isBranchScopedViewer ? assignedBranchMeta.name : '');
@@ -206,74 +222,112 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     setDateFrom('');
     setDateTo('');
     setPage(1);
-  };
+  }, [isBranchScopedViewer, assignedBranchMeta.name]);
+
+  const loadSeqRef = useRef<number>(0);
+  const selectedViewRef = useRef<FtbMortgageRecord | null>(null);
+  const editingRecordRef = useRef<FtbMortgageRecord | null>(null);
+
+  useEffect(() => {
+    selectedViewRef.current = selectedRecordForView;
+  }, [selectedRecordForView]);
+
+  useEffect(() => {
+    editingRecordRef.current = editingRecord;
+  }, [editingRecord]);
+
+  const applyPageSnapshot = useCallback(
+    (res: {
+      data: FtbMortgageRecord[];
+      count: number;
+      totalLoan: number;
+      availableYears?: number[];
+      availableMkOffices?: string[];
+      availableBankBranches?: string[];
+    }) => {
+      setRecords(res.data);
+      setTotalCount(res.count);
+      setTotalPortfolioLoan(res.totalLoan);
+      if (res.count === 0) {
+        setSelectedRecordForView(null);
+        setEditingRecord(null);
+        setReportRecords([]);
+      }
+      if (page > 1 && res.data.length === 0 && res.count > 0) {
+        setPage(Math.max(1, Math.ceil(res.count / pageSize)));
+      }
+      if (res.availableYears && res.availableYears.length > 0) {
+        setAvailableYears(res.availableYears);
+      } else if (res.count === 0) {
+        setAvailableYears(extractAvailableMortgageYears([]));
+      }
+      if (isBranchScopedViewer) {
+        setAvailableMkOffices([assignedBranchMeta.name]);
+      } else if (res.availableMkOffices && res.availableMkOffices.length > 0) {
+        setAvailableMkOffices(
+          extractDistinctMkOffices(
+            [],
+            [...(branches || []), ...DEFAULT_FIRM_BRANCHES],
+            res.availableMkOffices
+          )
+        );
+      }
+      if (res.availableBankBranches && res.availableBankBranches.length > 0) {
+        setAvailableBankBranches(res.availableBankBranches);
+      } else if (!filterBankBranch && res.data.length > 0) {
+        setAvailableBankBranches((prev) =>
+          prev.length > 0 ? prev : extractDistinctBankBranches(res.data)
+        );
+      }
+    },
+    [page, pageSize, isBranchScopedViewer, assignedBranchMeta.name, branches, filterBankBranch]
+  );
 
   const loadFtbRecords = useCallback(
-    async (forceRefresh = true) => {
-      setLoading(true);
+    async (forceRefresh = false) => {
+      const seq = ++loadSeqRef.current;
+      const queryOpts = {
+        page,
+        pageSize,
+        search: debouncedSearch,
+        mkOffice: (isBranchScopedViewer ? assignedBranchMeta.name : filterMkOffice) || undefined,
+        bankBranch: filterBankBranch || undefined,
+        month: filterMonth || undefined,
+        year: filterYear || undefined,
+        paymentStatusPrn: filterPaymentStatusPrn || undefined,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+        branchId: activeBranchId,
+        branchName: activeBranchName,
+      };
+
+      // Stale-While-Revalidate: paint immediately from short-lived cache on tab/page switches
+      let hydratedFromCache = false;
+      if (!forceRefresh) {
+        const cachedSnap = FtbMortgageService.getCachedFtbPageSnapshot(effectiveUser, queryOpts);
+        if (cachedSnap) {
+          applyPageSnapshot(cachedSnap);
+          hydratedFromCache = true;
+          setLoading(false);
+        }
+      }
+      if (!hydratedFromCache) {
+        setLoading(true);
+      }
+
       try {
         const res = await FtbMortgageService.fetchFtbMortgagesPage(effectiveUser, {
-          page,
-          pageSize,
-          search: debouncedSearch,
-          mkOffice: (isBranchScopedViewer ? assignedBranchMeta.name : filterMkOffice) || undefined,
-          bankBranch: filterBankBranch || undefined,
-          month: filterMonth || undefined,
-          year: filterYear || undefined,
-          paymentStatusPrn: filterPaymentStatusPrn || undefined,
-          dateFrom: dateFrom || undefined,
-          dateTo: dateTo || undefined,
-          branchId: activeBranchId,
-          branchName: activeBranchName,
+          ...queryOpts,
           forceRefresh,
         });
-        const liveIdSet = new Set<string>(
-          Array.isArray(res.allRecordIds)
-            ? res.allRecordIds.map((id) => String(id))
-            : res.data.map((item) => String(item.id))
-        );
-        setRecords(res.data);
-        setTotalCount(res.count);
-        setTotalPortfolioLoan(res.totalLoan);
-        setSelectedRecordForView((prev) =>
-          prev && !liveIdSet.has(String(prev.id)) ? null : prev
-        );
-        setEditingRecord((prev) =>
-          prev && !liveIdSet.has(String(prev.id)) ? null : prev
-        );
-        setReportRecords((prev) =>
-          prev.length > 0 ? prev.filter((item) => liveIdSet.has(String(item.id))) : prev
-        );
-        if (page > 1 && res.data.length === 0 && res.count > 0) {
-          setPage(Math.max(1, Math.ceil(res.count / pageSize)));
-        }
-        if (res.availableYears && res.availableYears.length > 0) {
-          setAvailableYears(res.availableYears);
-        } else {
-          setAvailableYears(extractAvailableMortgageYears([]));
-        }
-        if (isBranchScopedViewer) {
-          setAvailableMkOffices([assignedBranchMeta.name]);
-        } else if (res.availableMkOffices && res.availableMkOffices.length > 0) {
-          setAvailableMkOffices(
-            extractDistinctMkOffices(
-              [],
-              [...(branches || []), ...DEFAULT_FIRM_BRANCHES],
-              res.availableMkOffices
-            )
-          );
-        }
-        if (res.availableBankBranches) {
-          setAvailableBankBranches(res.availableBankBranches);
-        } else if (!filterBankBranch && res.data.length > 0) {
-          setAvailableBankBranches((prev) =>
-            prev.length > 0 ? prev : extractDistinctBankBranches(res.data)
-          );
-        }
+        if (seq !== loadSeqRef.current) return;
+        applyPageSnapshot(res);
       } catch (err: any) {
         console.warn('[FtbWorkspace] Notice loading ftb_mortgages:', err?.message || err);
       } finally {
-        setLoading(false);
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [
@@ -290,30 +344,41 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
       dateTo,
       activeBranchId,
       activeBranchName,
-      branches,
       isBranchScopedViewer,
       assignedBranchMeta.name,
+      applyPageSnapshot,
     ]
   );
 
   useEffect(() => {
-    loadFtbRecords(true);
+    void loadFtbRecords(false);
   }, [loadFtbRecords]);
 
-  // Keep UI strictly reconciled with PocketBase realtime deletes/changes & tab focus reloads
+  // Keep UI strictly reconciled with PocketBase realtime deletes/changes & lightweight watermark sync on focus
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => Promise<void>) | null = null;
+    let realtimeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleRealtimeRefresh = () => {
+      if (realtimeDebounceTimer) clearTimeout(realtimeDebounceTimer);
+      realtimeDebounceTimer = setTimeout(() => {
+        if (active) {
+          void loadFtbRecords(true);
+        }
+      }, 350);
+    };
 
     if (pb.authStore.isValid && pb.authStore.token) {
       pb.collection(FTB_MORTGAGES_COLLECTION)
         .subscribe('*', (event: any) => {
           if (!active) return;
-          invalidateFtbMortgageCache();
           const deletedId = event?.action === 'delete' ? String(event?.record?.id || '') : '';
           if (deletedId) {
             removeLocalFtbMortgageCacheById(deletedId);
+            pruneRecordFromFtbSwrCache(deletedId);
             setRecords((prev) => prev.filter((item) => String(item.id) !== deletedId));
+            setTotalCount((prev) => Math.max(0, prev - 1));
             setSelectedRecordForView((prev) =>
               prev && String(prev.id) === deletedId ? null : prev
             );
@@ -324,7 +389,8 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
               prev.filter((item) => String(item.id) !== deletedId)
             );
           }
-          void loadFtbRecords(true);
+          invalidateFtbMortgageCache();
+          scheduleRealtimeRefresh();
         })
         .then((unsub) => {
           if (!active) {
@@ -339,19 +405,40 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     }
 
     let lastFocusSyncAt = 0;
-    const triggerFocusRefresh = () => {
+    const triggerFocusSync = async () => {
       const now = Date.now();
-      if (!active || now - lastFocusSyncAt < 1500) return;
+      if (!active || now - lastFocusSyncAt < 4000) return;
       lastFocusSyncAt = now;
-      invalidateFtbMortgageCache();
-      void loadFtbRecords(true);
+      const syncInfo = await FtbMortgageService.checkFtbCollectionSync(effectiveUser);
+      if (!active) return;
+      // Only re-fetch page when PocketBase count/watermark actually changed (or probe unavailable)
+      if (!syncInfo.ok || syncInfo.changed) {
+        if (syncInfo.changed) {
+          const openView = selectedViewRef.current;
+          if (openView?.id) {
+            const liveView = await FtbMortgageService.fetchFtbMortgageById(openView.id, effectiveUser);
+            if (active && !liveView) {
+              setSelectedRecordForView(null);
+            }
+          }
+          const openEdit = editingRecordRef.current;
+          if (openEdit?.id) {
+            const liveEdit = await FtbMortgageService.fetchFtbMortgageById(openEdit.id, effectiveUser);
+            if (active && !liveEdit) {
+              setEditingRecord(null);
+            }
+          }
+        }
+        invalidateFtbMortgageCache();
+        void loadFtbRecords(true);
+      }
     };
     const handleWindowFocus = () => {
-      triggerFocusRefresh();
+      void triggerFocusSync();
     };
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        triggerFocusRefresh();
+        void triggerFocusSync();
       }
     };
     const handleStorage = (e: StorageEvent) => {
@@ -371,6 +458,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
 
     return () => {
       active = false;
+      if (realtimeDebounceTimer) clearTimeout(realtimeDebounceTimer);
       if (unsubscribe) {
         void unsubscribe().catch(() => {});
       }
@@ -382,7 +470,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [loadFtbRecords]);
+  }, [loadFtbRecords, effectiveUser]);
 
   useEffect(() => {
     if (!externalActionNonce) return;
@@ -414,45 +502,90 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
     }
   }, [externalAction, externalActionNonce, canMutate]);
 
+  // Lazy full-record hydration (fetches `metadata` only when opening Details or Edit modal)
+  const openDetailsModal = useCallback(
+    (rec: FtbMortgageRecord) => {
+      setSelectedRecordForView(rec);
+      if (!rec?.id) return;
+      void FtbMortgageService.fetchFtbMortgageById(rec.id, effectiveUser).then((fullRec) => {
+        if (!fullRec) {
+          setSelectedRecordForView((prev) => (prev && prev.id === rec.id ? null : prev));
+          setRecords((prev) => prev.filter((item) => item.id !== rec.id));
+          showCleanMessage('This Finance Trust record is no longer in PocketBase.', 'info');
+          return;
+        }
+        setSelectedRecordForView((prev) => (prev && prev.id === fullRec.id ? fullRec : prev));
+      });
+    },
+    [effectiveUser]
+  );
+
+  const openEditModal = useCallback(
+    (rec: FtbMortgageRecord) => {
+      setEditingRecord(rec);
+      if (!rec?.id) return;
+      void FtbMortgageService.fetchFtbMortgageById(rec.id, effectiveUser).then((fullRec) => {
+        if (!fullRec) {
+          setEditingRecord((prev) => (prev && prev.id === rec.id ? null : prev));
+          setRecords((prev) => prev.filter((item) => item.id !== rec.id));
+          showCleanMessage('This Finance Trust record is no longer in PocketBase.', 'info');
+          return;
+        }
+        setEditingRecord((prev) => (prev && prev.id === fullRec.id ? fullRec : prev));
+      });
+    },
+    [effectiveUser]
+  );
+
   const filteredRecords = records;
   const totalPortfolioValue = totalPortfolioLoan;
-  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
-  const startIndex = totalCount === 0 ? 0 : (page - 1) * pageSize + 1;
-  const endIndex = Math.min(page * pageSize, totalCount);
+  const { totalPages, startIndex, endIndex } = useMemo(
+    () => ({
+      totalPages: Math.max(1, Math.ceil(totalCount / pageSize)),
+      startIndex: totalCount === 0 ? 0 : (page - 1) * pageSize + 1,
+      endIndex: Math.min(page * pageSize, totalCount),
+    }),
+    [totalCount, page, pageSize]
+  );
 
-  const handleDelete = async (record: FtbMortgageRecord) => {
-    if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
-      showCleanMessage(
-        'View-Only Access: Only Super Admin or Esther Jean is authorized to delete Finance Trust Bank records.',
-        'warning'
-      );
-      return;
-    }
-    setDeletingId(record.id);
-    try {
-      const ok = await FtbMortgageService.deleteFtbMortgage(record.id, effectiveUser, record);
-      if (ok) {
-        setRecords((prev) => prev.filter((item) => String(item.id) !== String(record.id)));
-        setSelectedRecordForView((prev) =>
-          prev && String(prev.id) === String(record.id) ? null : prev
+  const handleDelete = useCallback(
+    async (record: FtbMortgageRecord) => {
+      if (!canModifyFtbOrOpbMortgages(effectiveUser)) {
+        showCleanMessage(
+          'View-Only Access: Only Super Admin or Esther Jean is authorized to delete Finance Trust Bank records.',
+          'warning'
         );
-        setTotalCount((prev) => Math.max(0, prev - 1));
-        showCleanMessage('Finance Trust record removed.', 'success');
-        if (records.length <= 1 && page > 1) {
-          setPage((p) => Math.max(1, p - 1));
-        } else {
-          loadFtbRecords(true);
-        }
+        return;
       }
-    } finally {
-      setDeletingId(null);
-    }
-  };
+      setDeletingId(record.id);
+      try {
+        const ok = await FtbMortgageService.deleteFtbMortgage(record.id, effectiveUser, record);
+        if (ok) {
+          pruneRecordFromFtbSwrCache(record.id);
+          setRecords((prev) => prev.filter((item) => String(item.id) !== String(record.id)));
+          setSelectedRecordForView((prev) =>
+            prev && String(prev.id) === String(record.id) ? null : prev
+          );
+          setTotalCount((prev) => Math.max(0, prev - 1));
+          showCleanMessage('Finance Trust record removed.', 'success');
+          if (records.length <= 1 && page > 1) {
+            setPage((p) => Math.max(1, p - 1));
+          } else {
+            void loadFtbRecords(true);
+          }
+        }
+      } finally {
+        setDeletingId(null);
+      }
+    },
+    [effectiveUser, records.length, page, loadFtbRecords]
+  );
 
   const fetchFilteredFtbRecords = useCallback(async (): Promise<FtbMortgageRecord[]> => {
     const allRecords = await FtbMortgageService.fetchFtbMortgages(effectiveUser, {
       branchId: activeBranchId,
       branchName: activeBranchName,
+      includeMetadata: false,
       forceRefresh: true,
     });
 
@@ -1120,11 +1253,11 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                     <tr
                       key={rec.id}
                       tabIndex={0}
-                      onClick={() => setSelectedRecordForView(rec)}
+                      onClick={() => openDetailsModal(rec)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          setSelectedRecordForView(rec);
+                          openDetailsModal(rec);
                         }
                       }}
                       title="Click to view mortgage file details"
@@ -1208,7 +1341,7 @@ export const FtbWorkspace: React.FC<FtbWorkspaceProps> = ({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setEditingRecord(rec);
+                                openEditModal(rec);
                               }}
                               className="p-1.5 rounded-md border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
                               title="Edit record"

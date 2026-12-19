@@ -501,14 +501,14 @@ async function pbListCollectionWithMeta<T = any>(
   queryParams: Record<string, string> = {}
 ): Promise<{ items: T[]; ok: boolean; status: number }> {
   if (knownMissingPbCollections.has(collection)) return { items: [], ok: false, status: 404 };
-  const perPage = Math.min(150, Math.max(1, Number(queryParams.perPage || 150) || 150));
+  const perPage = Math.min(500, Math.max(1, Number(queryParams.perPage || 200) || 200));
   const items: T[] = [];
   let page = 1;
   let totalPages = 1;
   let effectiveParams: Record<string, string> = { ...queryParams };
   let lastStatus = 200;
   let fetchedOk = false;
-  while (page <= totalPages && page <= 40) {
+  while (page <= totalPages && page <= 100) {
     const qs = new URLSearchParams({
       ...effectiveParams,
       page: String(page),
@@ -580,6 +580,39 @@ async function pbListCollection<T = any>(
 ): Promise<T[]> {
   const res = await pbListCollectionWithMeta<T>(collection, token, queryParams);
   return res.items;
+}
+
+async function pbProbeCollectionWatermark(
+  collection: string,
+  token?: string
+): Promise<{ ok: boolean; totalItems: number; latestId: string; latestUpdated: string; watermark: string }> {
+  if (!token || knownMissingPbCollections.has(collection)) {
+    return { ok: false, totalItems: 0, latestId: '', latestUpdated: '', watermark: '' };
+  }
+  const qs = new URLSearchParams({
+    page: '1',
+    perPage: '1',
+    sort: '-updated',
+    fields: 'id,updated',
+  }).toString();
+  const res = await pbRequest<{ items?: any[]; totalItems?: number }>(
+    `/api/collections/${encodeURIComponent(collection)}/records?${qs}`,
+    { token }
+  );
+  if (!res.ok) {
+    return { ok: false, totalItems: 0, latestId: '', latestUpdated: '', watermark: '' };
+  }
+  const totalItems = Number(res.data?.totalItems || 0);
+  const top = Array.isArray(res.data?.items) ? res.data.items[0] : null;
+  const latestId = String(top?.id || '');
+  const latestUpdated = String(top?.updated || '');
+  return {
+    ok: true,
+    totalItems,
+    latestId,
+    latestUpdated,
+    watermark: `${totalItems}:${latestId}:${latestUpdated}`,
+  };
 }
 
 const __filename = fileURLToPath(import.meta.url);
@@ -6903,7 +6936,17 @@ function formatServerFtbPbError(
   return formatServerPbError(res, fallback);
 }
 
+const SERVER_FTB_LIST_FIELDS =
+  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,status,prn_status,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
+
 let isFtbBgSyncInFlight = false;
+let lastPbFtbWatermark = '';
+
+function stripHeavyMortgageMetadata<T extends Record<string, any>>(rec: T): T {
+  if (!rec || typeof rec !== 'object') return rec;
+  const { metadata: _ignoredMetadata, ...slim } = rec;
+  return slim as T;
+}
 
 async function syncServerFtbFromPb(
   bearerToken: string,
@@ -6920,7 +6963,8 @@ async function syncServerFtbFromPb(
 
   let pbRes = await pbListCollectionWithMeta<any>(FTB_PB_COLLECTION, effectiveToken, {
     sort: '-created',
-    perPage: '150',
+    fields: SERVER_FTB_LIST_FIELDS,
+    perPage: '200',
   });
   if ((!pbRes.ok || pbRes.items.length === 0) && suToken && effectiveToken !== suToken) {
     if (force) {
@@ -6928,7 +6972,8 @@ async function syncServerFtbFromPb(
     }
     const suRes = await pbListCollectionWithMeta<any>(FTB_PB_COLLECTION, suToken, {
       sort: '-created',
-      perPage: '150',
+      fields: SERVER_FTB_LIST_FIELDS,
+      perPage: '200',
     });
     if (suRes.ok) {
       pbRes = suRes;
@@ -6941,11 +6986,19 @@ async function syncServerFtbFromPb(
 
   lastPbFtbMortgagesSyncAt = Date.now();
   const byId = new Map<string, any>();
+  let latestUpdated = '';
+  let latestId = '';
   pbRes.items.forEach((row) => {
+    const upd = String(row?.updated || '');
+    if (upd > latestUpdated) {
+      latestUpdated = upd;
+      latestId = String(row?.id || '');
+    }
     const norm = normalizeServerFtbRecord(row);
     if (norm.id) byId.set(norm.id, norm);
   });
   const reconciled = Array.from(byId.values());
+  lastPbFtbWatermark = `${reconciled.length}:${latestId}:${latestUpdated}`;
 
   // Reconcile strictly against PocketBase (pruning deleted IDs, including when 0 records remain)
   const latestDb = readDatabase();
@@ -6984,20 +7037,38 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
 
     const bearerToken = verified.bearerToken;
     const forceSync = String(req.query.sync || '') === '1' || String(req.query.force || '') === '1';
+    const includeMetadata = String(req.query.includeMetadata || '') === '1';
     let list: any[] = Array.isArray((db as any).ftb_mortgages) ? (db as any).ftb_mortgages : [];
     let pbSynced = false;
 
-    // Reconcile directly against PocketBase `ftb_mortgages` so deleted records are pruned immediately
+    // Reconcile directly against PocketBase `ftb_mortgages` using lightweight watermark probe first
     const nowMs = Date.now();
     const isStale = nowMs - lastPbFtbMortgagesSyncAt > 5000;
     if (forceSync || list.length === 0 || isStale) {
       try {
-        const syncRes = await syncServerFtbFromPb(bearerToken, forceSync);
-        if (syncRes.pbSynced && Array.isArray(syncRes.items)) {
-          list = syncRes.items;
-          pbSynced = true;
-        } else if (forceSync) {
-          list = [];
+        let shouldFullSync = forceSync || list.length === 0 || !lastPbFtbWatermark;
+        if (!shouldFullSync) {
+          const suToken = await getPbSuperuserToken();
+          const probe = await pbProbeCollectionWatermark(FTB_PB_COLLECTION, bearerToken || suToken || '');
+          if (probe.ok) {
+            if (probe.watermark === lastPbFtbWatermark && probe.totalItems === list.length) {
+              lastPbFtbMortgagesSyncAt = nowMs;
+              pbSynced = true;
+            } else {
+              shouldFullSync = true;
+            }
+          } else {
+            shouldFullSync = true;
+          }
+        }
+        if (shouldFullSync) {
+          const syncRes = await syncServerFtbFromPb(bearerToken, forceSync);
+          if (syncRes.pbSynced && Array.isArray(syncRes.items)) {
+            list = syncRes.items;
+            pbSynced = true;
+          } else if (forceSync) {
+            list = [];
+          }
         }
       } catch (syncErr) {
         console.warn('[GET /api/ftb-mortgages] Sync notice:', syncErr);
@@ -7007,7 +7078,15 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
       }
     } else if (!isFtbBgSyncInFlight && nowMs - lastPbFtbMortgagesSyncAt > 2000) {
       isFtbBgSyncInFlight = true;
-      void syncServerFtbFromPb(bearerToken, false)
+      void (async () => {
+        const suToken = await getPbSuperuserToken();
+        const probe = await pbProbeCollectionWatermark(FTB_PB_COLLECTION, bearerToken || suToken || '');
+        if (!probe.ok || probe.watermark !== lastPbFtbWatermark) {
+          await syncServerFtbFromPb(bearerToken, false);
+        } else {
+          lastPbFtbMortgagesSyncAt = Date.now();
+        }
+      })()
         .catch(() => null)
         .finally(() => {
           isFtbBgSyncInFlight = false;
@@ -7059,6 +7138,7 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
           rec.prn_status || rec.PRN_Status || rec.payment_status_prn,
           rec.month_sheet,
           rec.record_year,
+          rec.comments,
         ].some((v) => String(v || '').toLowerCase().includes(q))
       );
     }
@@ -7077,7 +7157,9 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
       const safePage = Math.max(1, Math.floor(Number(req.query.page) || 1));
       const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(req.query.limit) || 25)));
       const from = (safePage - 1) * safeLimit;
-      const paged = filtered.slice(from, from + safeLimit);
+      const paged = filtered
+        .slice(from, from + safeLimit)
+        .map((rec) => (includeMetadata ? rec : stripHeavyMortgageMetadata(rec)));
       return res.json({
         success: true,
         data: paged,
@@ -7099,7 +7181,7 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
 
     res.json({
       success: true,
-      data: filtered,
+      data: includeMetadata ? filtered : filtered.map((rec) => stripHeavyMortgageMetadata(rec)),
       total: filtered.length,
       pbSynced,
       summary: {
@@ -7111,6 +7193,68 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
       },
       collection: FTB_PB_COLLECTION,
     });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/ftb-mortgages/:id', async (req: Request, res: Response) => {
+  try {
+    const db = readDatabase();
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    const accessCheck = await hasServerApprovedMortgageViewAccess(verified);
+    if (!accessCheck.hasViewAccess) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access Restricted: View access is not yet authorized for your account.',
+      });
+    }
+    const isBranchScopedViewer = Boolean(!verified.isSuperAdmin && !accessCheck.builtIn);
+    if (isBranchScopedViewer && !doesServerGrantAllowBank(accessCheck, 'Finance Trust')) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access Restricted: Your account is not authorized to view Finance Trust Bank records.',
+      });
+    }
+    const recordId = String(req.params.id || '').trim();
+    if (!recordId) {
+      return res.status(400).json({ success: false, error: 'Missing mortgage record ID.' });
+    }
+    const suToken = await getPbSuperuserToken();
+    const effectiveToken = verified.bearerToken || suToken || '';
+    if (effectiveToken) {
+      let pbRes = await pbRequest<any>(
+        `/api/collections/${encodeURIComponent(FTB_PB_COLLECTION)}/records/${encodeURIComponent(recordId)}`,
+        { token: effectiveToken }
+      );
+      if (!pbRes.ok && pbRes.status !== 404 && suToken && effectiveToken !== suToken) {
+        pbRes = await pbRequest<any>(
+          `/api/collections/${encodeURIComponent(FTB_PB_COLLECTION)}/records/${encodeURIComponent(recordId)}`,
+          { token: suToken }
+        );
+      }
+      if (pbRes.status === 404) {
+        const latestDb = readDatabase();
+        const prevList: any[] = Array.isArray((latestDb as any).ftb_mortgages)
+          ? (latestDb as any).ftb_mortgages
+          : [];
+        (latestDb as any).ftb_mortgages = prevList.filter((r) => String(r?.id) !== recordId);
+        lastPbFtbWatermark = '';
+        writeDatabase(latestDb);
+        return res.status(404).json({ success: false, error: 'Mortgage record not found.' });
+      }
+      if (pbRes.ok && pbRes.data) {
+        const norm = normalizeServerFtbRecord(pbRes.data);
+        if (isBranchScopedViewer && !doesServerRecordMatchBranch(norm, verified.branchId, verified.branchName)) {
+          return res.status(403).json({ success: false, error: 'Access Restricted to your assigned branch.' });
+        }
+        return res.json({ success: true, data: norm, collection: FTB_PB_COLLECTION });
+      }
+    }
+    return res.status(404).json({ success: false, error: 'Mortgage record not found.' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -8308,7 +8452,11 @@ function formatServerOpbPbError(
   return formatServerPbError(res, fallback);
 }
 
+const SERVER_OPB_LIST_FIELDS =
+  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,type_of_mortgage,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,status_of_payment,prn_status,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
+
 let isOpbBgSyncInFlight = false;
+let lastPbOpbWatermark = '';
 
 async function syncServerOpbFromPb(
   bearerToken: string,
@@ -8325,7 +8473,8 @@ async function syncServerOpbFromPb(
 
   let pbRes = await pbListCollectionWithMeta<any>(OPB_PB_COLLECTION, effectiveToken, {
     sort: '-created',
-    perPage: '150',
+    fields: SERVER_OPB_LIST_FIELDS,
+    perPage: '200',
   });
   if ((!pbRes.ok || pbRes.items.length === 0) && suToken && effectiveToken !== suToken) {
     if (force) {
@@ -8333,7 +8482,8 @@ async function syncServerOpbFromPb(
     }
     const suRes = await pbListCollectionWithMeta<any>(OPB_PB_COLLECTION, suToken, {
       sort: '-created',
-      perPage: '150',
+      fields: SERVER_OPB_LIST_FIELDS,
+      perPage: '200',
     });
     if (suRes.ok) {
       pbRes = suRes;
@@ -8346,11 +8496,19 @@ async function syncServerOpbFromPb(
 
   lastPbOpbMortgagesSyncAt = Date.now();
   const byId = new Map<string, any>();
+  let latestUpdated = '';
+  let latestId = '';
   pbRes.items.forEach((row) => {
+    const upd = String(row?.updated || '');
+    if (upd > latestUpdated) {
+      latestUpdated = upd;
+      latestId = String(row?.id || '');
+    }
     const norm = normalizeServerOpbRecord(row);
     if (norm.id) byId.set(norm.id, norm);
   });
   const reconciled = Array.from(byId.values());
+  lastPbOpbWatermark = `${reconciled.length}:${latestId}:${latestUpdated}`;
 
   // Reconcile strictly against PocketBase (pruning deleted IDs, including when 0 records remain)
   const latestDb = readDatabase();
@@ -8389,20 +8547,38 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
 
     const bearerToken = verified.bearerToken;
     const forceSync = String(req.query.sync || '') === '1' || String(req.query.force || '') === '1';
+    const includeMetadata = String(req.query.includeMetadata || '') === '1';
     let list: any[] = Array.isArray((db as any).opb_mortgages) ? (db as any).opb_mortgages : [];
     let pbSynced = false;
 
-    // Reconcile directly against PocketBase `opb_mortgages` so deleted records are pruned immediately
+    // Reconcile directly against PocketBase `opb_mortgages` using lightweight watermark probe first
     const nowMs = Date.now();
     const isStale = nowMs - lastPbOpbMortgagesSyncAt > 5000;
     if (forceSync || list.length === 0 || isStale) {
       try {
-        const syncRes = await syncServerOpbFromPb(bearerToken, forceSync);
-        if (syncRes.pbSynced && Array.isArray(syncRes.items)) {
-          list = syncRes.items;
-          pbSynced = true;
-        } else if (forceSync) {
-          list = [];
+        let shouldFullSync = forceSync || list.length === 0 || !lastPbOpbWatermark;
+        if (!shouldFullSync) {
+          const suToken = await getPbSuperuserToken();
+          const probe = await pbProbeCollectionWatermark(OPB_PB_COLLECTION, bearerToken || suToken || '');
+          if (probe.ok) {
+            if (probe.watermark === lastPbOpbWatermark && probe.totalItems === list.length) {
+              lastPbOpbMortgagesSyncAt = nowMs;
+              pbSynced = true;
+            } else {
+              shouldFullSync = true;
+            }
+          } else {
+            shouldFullSync = true;
+          }
+        }
+        if (shouldFullSync) {
+          const syncRes = await syncServerOpbFromPb(bearerToken, forceSync);
+          if (syncRes.pbSynced && Array.isArray(syncRes.items)) {
+            list = syncRes.items;
+            pbSynced = true;
+          } else if (forceSync) {
+            list = [];
+          }
         }
       } catch (syncErr) {
         console.warn('[GET /api/opb-mortgages] Sync notice:', syncErr);
@@ -8412,7 +8588,15 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
       }
     } else if (!isOpbBgSyncInFlight && nowMs - lastPbOpbMortgagesSyncAt > 2000) {
       isOpbBgSyncInFlight = true;
-      void syncServerOpbFromPb(bearerToken, false)
+      void (async () => {
+        const suToken = await getPbSuperuserToken();
+        const probe = await pbProbeCollectionWatermark(OPB_PB_COLLECTION, bearerToken || suToken || '');
+        if (!probe.ok || probe.watermark !== lastPbOpbWatermark) {
+          await syncServerOpbFromPb(bearerToken, false);
+        } else {
+          lastPbOpbMortgagesSyncAt = Date.now();
+        }
+      })()
         .catch(() => null)
         .finally(() => {
           isOpbBgSyncInFlight = false;
@@ -8484,7 +8668,9 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
       const safePage = Math.max(1, Math.floor(Number(req.query.page) || 1));
       const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(req.query.limit) || 25)));
       const from = (safePage - 1) * safeLimit;
-      const paged = filtered.slice(from, from + safeLimit);
+      const paged = filtered
+        .slice(from, from + safeLimit)
+        .map((rec) => (includeMetadata ? rec : stripHeavyMortgageMetadata(rec)));
       return res.json({
         success: true,
         data: paged,
@@ -8506,7 +8692,7 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
 
     res.json({
       success: true,
-      data: filtered,
+      data: includeMetadata ? filtered : filtered.map((rec) => stripHeavyMortgageMetadata(rec)),
       total: filtered.length,
       pbSynced,
       summary: {
@@ -8518,6 +8704,68 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
       },
       collection: OPB_PB_COLLECTION,
     });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/opb-mortgages/:id', async (req: Request, res: Response) => {
+  try {
+    const db = readDatabase();
+    const verified = await resolveVerifiedServerActor(req, db);
+    if (!verified) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    const accessCheck = await hasServerApprovedMortgageViewAccess(verified);
+    if (!accessCheck.hasViewAccess) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access Restricted: View access is not yet authorized for your account.',
+      });
+    }
+    const isBranchScopedViewer = Boolean(!verified.isSuperAdmin && !accessCheck.builtIn);
+    if (isBranchScopedViewer && !doesServerGrantAllowBank(accessCheck, 'Opportunity Bank')) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access Restricted: Your account is not authorized to view Opportunity Bank records.',
+      });
+    }
+    const recordId = String(req.params.id || '').trim();
+    if (!recordId) {
+      return res.status(400).json({ success: false, error: 'Missing mortgage record ID.' });
+    }
+    const suToken = await getPbSuperuserToken();
+    const effectiveToken = verified.bearerToken || suToken || '';
+    if (effectiveToken) {
+      let pbRes = await pbRequest<any>(
+        `/api/collections/${encodeURIComponent(OPB_PB_COLLECTION)}/records/${encodeURIComponent(recordId)}`,
+        { token: effectiveToken }
+      );
+      if (!pbRes.ok && pbRes.status !== 404 && suToken && effectiveToken !== suToken) {
+        pbRes = await pbRequest<any>(
+          `/api/collections/${encodeURIComponent(OPB_PB_COLLECTION)}/records/${encodeURIComponent(recordId)}`,
+          { token: suToken }
+        );
+      }
+      if (pbRes.status === 404) {
+        const latestDb = readDatabase();
+        const prevList: any[] = Array.isArray((latestDb as any).opb_mortgages)
+          ? (latestDb as any).opb_mortgages
+          : [];
+        (latestDb as any).opb_mortgages = prevList.filter((r) => String(r?.id) !== recordId);
+        lastPbOpbWatermark = '';
+        writeDatabase(latestDb);
+        return res.status(404).json({ success: false, error: 'Mortgage record not found.' });
+      }
+      if (pbRes.ok && pbRes.data) {
+        const norm = normalizeServerOpbRecord(pbRes.data);
+        if (isBranchScopedViewer && !doesServerRecordMatchBranch(norm, verified.branchId, verified.branchName)) {
+          return res.status(403).json({ success: false, error: 'Access Restricted to your assigned branch.' });
+        }
+        return res.json({ success: true, data: norm, collection: OPB_PB_COLLECTION });
+      }
+    }
+    return res.status(404).json({ success: false, error: 'Mortgage record not found.' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

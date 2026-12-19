@@ -337,8 +337,8 @@ async function fetchAllPagesWithList<T = any>(
   collection: string,
   options?: { sort?: string; filter?: string; fields?: string; expand?: string; pageSize?: number; maxPages?: number }
 ): Promise<T[]> {
-  const pageSize = Math.max(1, Math.min(200, Math.floor(options?.pageSize ?? 150)));
-  const maxPages = Math.max(1, Math.floor(options?.maxPages ?? 40));
+  const pageSize = Math.max(1, Math.min(500, Math.floor(options?.pageSize ?? 200)));
+  const maxPages = Math.max(1, Math.floor(options?.maxPages ?? 100));
   const collected: T[] = [];
 
   for (let page = 1; page <= maxPages; page++) {
@@ -374,7 +374,15 @@ export async function safePbGetPage<T = any>(
   collection: string,
   page: number = 1,
   pageSize: number = 50,
-  options?: { sort?: string; filter?: string; fields?: string; expand?: string; skipCache?: boolean; cacheTtlMs?: number }
+  options?: {
+    sort?: string;
+    filter?: string;
+    fields?: string;
+    expand?: string;
+    skipCache?: boolean;
+    cacheTtlMs?: number;
+    strictFilter?: boolean;
+  }
 ): Promise<{
   items: T[];
   totalItems: number;
@@ -387,7 +395,7 @@ export async function safePbGetPage<T = any>(
   }
 
   const safePage = Math.max(1, Math.floor(page));
-  const safeSize = Math.max(1, Math.min(200, Math.floor(pageSize)));
+  const safeSize = Math.max(1, Math.min(500, Math.floor(pageSize)));
   const sanitizedOptions = sanitizePbQueryOptions(collection, options);
   const cacheKey = `pb:page:${collection}:${safePage}:${safeSize}:${sanitizedOptions?.sort || ''}:${sanitizedOptions?.filter || ''}:${sanitizedOptions?.fields || ''}:${sanitizedOptions?.expand || ''}`;
 
@@ -415,7 +423,11 @@ export async function safePbGetPage<T = any>(
             return { items: [], totalItems: 0, totalPages: 0, error: null, missingCollection: true };
           }
           const status = Number(err?.status ?? err?.response?.code ?? 0);
-          if (status === 400 && (sanitizedOptions?.sort || sanitizedOptions?.filter || sanitizedOptions?.expand)) {
+          if (
+            status === 400 &&
+            !(options?.strictFilter && sanitizedOptions?.filter) &&
+            (sanitizedOptions?.sort || sanitizedOptions?.filter || sanitizedOptions?.expand)
+          ) {
             if (sanitizedOptions?.expand) {
               knownBadExpandKeys.add(`${collection}::${sanitizedOptions.expand}`);
             } else if (sanitizedOptions?.sort && !sanitizedOptions?.filter) {

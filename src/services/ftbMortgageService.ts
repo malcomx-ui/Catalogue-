@@ -5,6 +5,7 @@ import {
   formatPocketBaseError,
   safePbGetFullList,
   safePbGetPage,
+  escapePbFilterValue,
   isValidPocketBaseId,
   cachedPbRequest,
   invalidatePbCache,
@@ -46,6 +47,7 @@ import {
 import {
   MortgageDuplicateMatch,
   createMortgageDuplicateIndex,
+  extractNormalizedPrnTokens,
   findMortgageDuplicate,
   formatMortgageDuplicateMessage,
   isPlaceholderPrn,
@@ -311,6 +313,10 @@ function readLocalFtbMortgages(): FtbMortgageRecord[] {
 function writeLocalFtbMortgages(items: FtbMortgageRecord[]): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
+    if (items.length > 400) {
+      window.localStorage.removeItem(FTB_LOCAL_STORAGE_KEY);
+      return;
+    }
     window.localStorage.setItem(FTB_LOCAL_STORAGE_KEY, JSON.stringify(items));
   } catch {
     // ignore storage quota errors
@@ -631,17 +637,470 @@ async function safeFtbPbMutation(
   };
 }
 
+// Slim field projections excluding heavy `metadata` JSON blob for list/page/summary queries
+export const FTB_LIST_FIELDS =
+  'id,bank_name,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,borrower_name,property_description,loan_amount,status,prn_status,stamp_duty,extra_copies,registration_fee,other_fees,bank_charges,transport,total_disbursements,legal_fees,vat_18,grand_total,amount_paid,date_of_payment,date_of_return,comments,department,assigned_lawyer_name,assigned_lawyer_id,created,updated';
+
+export const FTB_SUMMARY_FIELDS =
+  'id,loan_amount,record_year,month_sheet,date_of_instruction,date_of_receipt,bank_branch_station,firm_branch_station,branch_id,branch_name,prn,prn_status,created,updated';
+
+const FTB_DUPLICATE_FIELDS = 'id,borrower_name,property_description,prn,prn_status';
+
+const FTB_SWR_SESSION_KEY = 'mk_ftb_swr_pages_v1';
+const FTB_SWR_TTL_MS = 60_000;
+const FTB_SWR_MAX_MEMORY_ENTRIES = 40;
+const FTB_SWR_MAX_SESSION_ENTRIES = 8;
+
+const FTB_MONTH_TO_NUM: Record<string, string> = {
+  January: '01',
+  February: '02',
+  March: '03',
+  April: '04',
+  May: '05',
+  June: '06',
+  July: '07',
+  August: '08',
+  September: '09',
+  October: '10',
+  November: '11',
+  December: '12',
+};
+
+export interface FtbMortgagesPageResult {
+  data: FtbMortgageRecord[];
+  count: number;
+  page: number;
+  pageSize: number;
+  totalLoan: number;
+  allRecordIds: string[];
+  availableYears?: number[];
+  availableMkOffices?: string[];
+  availableBankBranches?: string[];
+}
+
+export interface FtbCollectionSyncInfo {
+  ok: boolean;
+  changed: boolean;
+  totalItems: number;
+  latestId: string;
+  latestUpdated: string;
+  watermark: string;
+}
+
+interface FtbSwrEntry {
+  value: FtbMortgagesPageResult;
+  storedAt: number;
+}
+
+const ftbPageSwrMemoryCache = new Map<string, FtbSwrEntry>();
+let lastKnownFtbWatermark: {
+  totalItems: number;
+  latestId: string;
+  latestUpdated: string;
+  watermark: string;
+  checkedAt: number;
+} | null = null;
+
+function readFtbSwrSessionStore(): Record<string, FtbSwrEntry> {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return {};
+    const raw = window.sessionStorage.getItem(FTB_SWR_SESSION_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeFtbSwrSessionStore(store: Record<string, FtbSwrEntry>): void {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    const entries = Object.entries(store)
+      .sort((a, b) => (b[1]?.storedAt || 0) - (a[1]?.storedAt || 0))
+      .slice(0, FTB_SWR_MAX_SESSION_ENTRIES);
+    if (entries.length === 0) {
+      window.sessionStorage.removeItem(FTB_SWR_SESSION_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(FTB_SWR_SESSION_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // ignore sessionStorage quota errors
+  }
+}
+
+function getFtbSwrCacheEntry(cacheKey: string): FtbMortgagesPageResult | null {
+  const now = Date.now();
+  const mem = ftbPageSwrMemoryCache.get(cacheKey);
+  if (mem) {
+    if (now - mem.storedAt <= FTB_SWR_TTL_MS) {
+      return mem.value;
+    }
+    ftbPageSwrMemoryCache.delete(cacheKey);
+  }
+  const sessionStore = readFtbSwrSessionStore();
+  const sess = sessionStore[cacheKey];
+  if (sess && now - sess.storedAt <= FTB_SWR_TTL_MS && sess.value) {
+    ftbPageSwrMemoryCache.set(cacheKey, sess);
+    return sess.value;
+  }
+  return null;
+}
+
+function setFtbSwrCacheEntry(cacheKey: string, value: FtbMortgagesPageResult): void {
+  const entry: FtbSwrEntry = { value, storedAt: Date.now() };
+  ftbPageSwrMemoryCache.set(cacheKey, entry);
+  if (ftbPageSwrMemoryCache.size > FTB_SWR_MAX_MEMORY_ENTRIES) {
+    const oldestKey = ftbPageSwrMemoryCache.keys().next().value;
+    if (oldestKey) ftbPageSwrMemoryCache.delete(oldestKey);
+  }
+  const sessionStore = readFtbSwrSessionStore();
+  // Keep session payload compact by omitting giant allRecordIds arrays
+  sessionStore[cacheKey] = {
+    storedAt: entry.storedAt,
+    value: {
+      ...value,
+      allRecordIds: value.allRecordIds.length <= 200 ? value.allRecordIds : [],
+    },
+  };
+  writeFtbSwrSessionStore(sessionStore);
+}
+
+export function pruneRecordFromFtbSwrCache(recordId: string): void {
+  const targetId = String(recordId || '').trim();
+  if (!targetId) return;
+  lastKnownFtbWatermark = null;
+  for (const [key, entry] of ftbPageSwrMemoryCache.entries()) {
+    const prevRows = entry.value.data || [];
+    const removedRow = prevRows.find((r) => String(r.id) === targetId);
+    const hadId = Boolean(removedRow) || (entry.value.allRecordIds || []).includes(targetId);
+    if (hadId) {
+      const nextRows = prevRows.filter((r) => String(r.id) !== targetId);
+      const removedLoan = Number(removedRow?.loan_amount ?? removedRow?.facility_amount ?? 0) || 0;
+      ftbPageSwrMemoryCache.set(key, {
+        storedAt: entry.storedAt,
+        value: {
+          ...entry.value,
+          data: nextRows,
+          count: Math.max(0, entry.value.count - 1),
+          totalLoan: Math.max(0, entry.value.totalLoan - removedLoan),
+          allRecordIds: (entry.value.allRecordIds || []).filter((id) => id !== targetId),
+        },
+      });
+    }
+  }
+  const sessionStore = readFtbSwrSessionStore();
+  let modified = false;
+  for (const [key, entry] of Object.entries(sessionStore)) {
+    const prevRows = entry?.value?.data || [];
+    const removedRow = prevRows.find((r) => String(r.id) === targetId);
+    if (removedRow || (entry?.value?.allRecordIds || []).includes(targetId)) {
+      modified = true;
+      const removedLoan = Number(removedRow?.loan_amount ?? removedRow?.facility_amount ?? 0) || 0;
+      sessionStore[key] = {
+        storedAt: entry.storedAt,
+        value: {
+          ...entry.value,
+          data: prevRows.filter((r) => String(r.id) !== targetId),
+          count: Math.max(0, entry.value.count - 1),
+          totalLoan: Math.max(0, entry.value.totalLoan - removedLoan),
+          allRecordIds: (entry.value.allRecordIds || []).filter((id) => id !== targetId),
+        },
+      };
+    }
+  }
+  if (modified) {
+    writeFtbSwrSessionStore(sessionStore);
+  }
+}
+
+function buildFtbPageCacheKey(
+  userProfile?: any,
+  options?: {
+    page?: number;
+    pageSize?: number;
+    search?: string;
+    month?: string;
+    year?: string | number;
+    dateFrom?: string;
+    dateTo?: string;
+    mkOffice?: string;
+    bankBranch?: string;
+    paymentStatusPrn?: string;
+    branchId?: string;
+    branchName?: string;
+  }
+): string {
+  const effectiveUser = getEffectiveUser(userProfile);
+  const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
+  const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+  const assignedBranch = resolveBranchMeta(
+    effectiveUser?.branchId || (effectiveUser as any)?.branch_id,
+    effectiveUser?.branchName || (effectiveUser as any)?.branch_name || (effectiveUser as any)?.branch
+  );
+  const effectiveBranchKey = isBranchScoped ? assignedBranch.id : options?.branchId || 'all';
+  const safePage = Math.max(1, Math.floor(Number(options?.page) || 1));
+  const safePageSize = Math.max(1, Math.min(100, Math.floor(Number(options?.pageSize) || 25)));
+  const searchQ = String(options?.search || '').trim();
+  const monthFilter = normalizeCanonicalMonthName(options?.month);
+  const yearFilter =
+    options?.year !== undefined && options?.year !== null && String(options.year).trim() !== ''
+      ? String(options.year).trim()
+      : '';
+  const dateFromFilter = parseInstructionIsoDate(options?.dateFrom);
+  const dateToFilter = parseInstructionIsoDate(options?.dateTo);
+  const mkOfficeFilter = isBranchScoped ? '' : String(options?.mkOffice || '').trim();
+  const bankBranchFilter = String(options?.bankBranch || '').trim();
+  const paymentStatusPrnFilter = String(options?.paymentStatusPrn || '').trim();
+  return `ftb:mortgages:page:${activeUserKey}:${isBranchScoped}:${effectiveBranchKey}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}:${mkOfficeFilter.toLowerCase()}:${bankBranchFilter.toLowerCase()}:${paymentStatusPrnFilter.toLowerCase()}`;
+}
+
+function buildFtbPbServerFilter(params: {
+  searchQ: string;
+  monthFilter: string;
+  yearFilter: string;
+  dateFromFilter: string;
+  dateToFilter: string;
+  mkOfficeFilter: string;
+  bankBranchFilter: string;
+  paymentStatusPrnFilter: string;
+}): { filter: string; canUseDirectServerPagination: boolean } {
+  // Complex alias/derived filters use slim client-side filtering for exact parity
+  if (params.mkOfficeFilter || params.bankBranchFilter || params.paymentStatusPrnFilter) {
+    return { filter: '', canUseDirectServerPagination: false };
+  }
+  const clauses: string[] = [];
+  if (params.yearFilter && /^\d{4}$/.test(params.yearFilter)) {
+    const yrNum = Number(params.yearFilter);
+    const yrEsc = escapePbFilterValue(`${params.yearFilter}-`);
+    clauses.push(`(record_year = ${yrNum} || date_of_instruction ~ "${yrEsc}" || date_of_receipt ~ "${yrEsc}")`);
+  }
+  if (params.monthFilter) {
+    const monthEsc = escapePbFilterValue(params.monthFilter);
+    const monthNum = FTB_MONTH_TO_NUM[params.monthFilter];
+    if (monthNum) {
+      clauses.push(
+        `(month_sheet = "${monthEsc}" || date_of_instruction ~ "-${monthNum}-" || date_of_receipt ~ "-${monthNum}-")`
+      );
+    } else {
+      clauses.push(`month_sheet = "${monthEsc}"`);
+    }
+  }
+  if (params.dateFromFilter) {
+    const fromEsc = escapePbFilterValue(params.dateFromFilter);
+    clauses.push(`(date_of_instruction >= "${fromEsc}" || (date_of_instruction = "" && date_of_receipt >= "${fromEsc}"))`);
+  }
+  if (params.dateToFilter) {
+    const toEsc = escapePbFilterValue(`${params.dateToFilter} 23:59:59`);
+    const toShortEsc = escapePbFilterValue(params.dateToFilter);
+    clauses.push(
+      `(date_of_instruction <= "${toEsc}" || (date_of_instruction = "" && date_of_receipt != "" && date_of_receipt <= "${toShortEsc}"))`
+    );
+  }
+  if (params.searchQ) {
+    const qEsc = escapePbFilterValue(params.searchQ);
+    clauses.push(
+      `(prn ~ "${qEsc}" || borrower_name ~ "${qEsc}" || property_description ~ "${qEsc}" || bank_branch_station ~ "${qEsc}" || firm_branch_station ~ "${qEsc}" || branch_name ~ "${qEsc}" || status ~ "${qEsc}" || prn_status ~ "${qEsc}" || comments ~ "${qEsc}")`
+    );
+  }
+  return {
+    filter: clauses.join(' && '),
+    canUseDirectServerPagination: true,
+  };
+}
+
 export function invalidateFtbMortgageCache(): void {
   invalidatePbCache(`pb:list:${FTB_MORTGAGES_COLLECTION}`);
   invalidatePbCache(`pb:page:${FTB_MORTGAGES_COLLECTION}`);
   invalidatePbCache('ftb:mortgages:');
   invalidatePbCache('mortgage:summaries:');
+  ftbPageSwrMemoryCache.clear();
+  lastKnownFtbWatermark = null;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(FTB_SWR_SESSION_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export const FtbMortgageService = {
+  getCachedFtbPageSnapshot(
+    userProfile?: any,
+    options?: {
+      page?: number;
+      pageSize?: number;
+      search?: string;
+      month?: string;
+      year?: string | number;
+      dateFrom?: string;
+      dateTo?: string;
+      mkOffice?: string;
+      bankBranch?: string;
+      paymentStatusPrn?: string;
+      branchId?: string;
+      branchName?: string;
+    }
+  ): FtbMortgagesPageResult | null {
+    const cacheKey = buildFtbPageCacheKey(userProfile, options);
+    return getFtbSwrCacheEntry(cacheKey);
+  },
+
+  async checkFtbCollectionSync(userProfile?: any): Promise<FtbCollectionSyncInfo> {
+    const effectiveUser = getEffectiveUser(userProfile);
+    const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+    const canReadPbDirectly =
+      !isBranchScoped &&
+      hasBuiltInMortgageViewAccess(effectiveUser) &&
+      Boolean(pb.authStore.isValid && pb.authStore.token);
+
+    if (!canReadPbDirectly || missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)) {
+      return {
+        ok: false,
+        changed: false,
+        totalItems: lastKnownFtbWatermark?.totalItems ?? 0,
+        latestId: lastKnownFtbWatermark?.latestId ?? '',
+        latestUpdated: lastKnownFtbWatermark?.latestUpdated ?? '',
+        watermark: lastKnownFtbWatermark?.watermark ?? '',
+      };
+    }
+
+    try {
+      const probe = await safePbGetPage<any>(FTB_MORTGAGES_COLLECTION, 1, 1, {
+        sort: '-updated',
+        fields: 'id,updated',
+        skipCache: true,
+        cacheTtlMs: 0,
+      });
+      if (probe.error || probe.missingCollection) {
+        return {
+          ok: false,
+          changed: false,
+          totalItems: lastKnownFtbWatermark?.totalItems ?? 0,
+          latestId: lastKnownFtbWatermark?.latestId ?? '',
+          latestUpdated: lastKnownFtbWatermark?.latestUpdated ?? '',
+          watermark: lastKnownFtbWatermark?.watermark ?? '',
+        };
+      }
+      const top = probe.items[0];
+      const latestId = String(top?.id || '');
+      const latestUpdated = String(top?.updated || '');
+      const watermark = `${probe.totalItems}:${latestId}:${latestUpdated}`;
+      const changed = Boolean(lastKnownFtbWatermark && lastKnownFtbWatermark.watermark !== watermark);
+      if (changed) {
+        invalidateFtbMortgageCache();
+      }
+      lastKnownFtbWatermark = {
+        totalItems: probe.totalItems,
+        latestId,
+        latestUpdated,
+        watermark,
+        checkedAt: Date.now(),
+      };
+      return {
+        ok: true,
+        changed,
+        totalItems: probe.totalItems,
+        latestId,
+        latestUpdated,
+        watermark,
+      };
+    } catch {
+      return {
+        ok: false,
+        changed: false,
+        totalItems: lastKnownFtbWatermark?.totalItems ?? 0,
+        latestId: lastKnownFtbWatermark?.latestId ?? '',
+        latestUpdated: lastKnownFtbWatermark?.latestUpdated ?? '',
+        watermark: lastKnownFtbWatermark?.watermark ?? '',
+      };
+    }
+  },
+
+  async fetchFtbSummaryFacets(
+    userProfile?: any,
+    options?: { forceRefresh?: boolean }
+  ): Promise<{
+    totalCount: number;
+    totalLoan: number;
+    availableYears: number[];
+    availableMkOffices: string[];
+    availableBankBranches: string[];
+  }> {
+    const effectiveUser = getEffectiveUser(userProfile);
+    const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
+    const cacheKey = `ftb:mortgages:facets:${activeUserKey}`;
+    return cachedPbRequest(
+      cacheKey,
+      async () => {
+        const pbRes = await safePbGetFullList<any>(FTB_MORTGAGES_COLLECTION, {
+          fields: FTB_SUMMARY_FIELDS,
+          pageSize: 500,
+          maxPages: 100,
+          skipCache: options?.forceRefresh,
+          cacheTtlMs: 30000,
+        });
+        if (pbRes.missingCollection) {
+          missingFtbCollections.add(FTB_MORTGAGES_COLLECTION);
+          return {
+            totalCount: 0,
+            totalLoan: 0,
+            availableYears: [],
+            availableMkOffices: [],
+            availableBankBranches: readSavedFtbBankBranches(),
+          };
+        }
+        if (pbRes.error || !Array.isArray(pbRes.data)) {
+          return {
+            totalCount: 0,
+            totalLoan: 0,
+            availableYears: [],
+            availableMkOffices: [],
+            availableBankBranches: readSavedFtbBankBranches(),
+          };
+        }
+        const rows = pbRes.data;
+        let totalLoan = 0;
+        let latestUpdated = '';
+        let latestId = '';
+        for (const r of rows) {
+          totalLoan += Number(r?.loan_amount ?? r?.facility_amount ?? 0) || 0;
+          const upd = String(r?.updated || '');
+          if (upd > latestUpdated) {
+            latestUpdated = upd;
+            latestId = String(r?.id || '');
+          }
+        }
+        lastKnownFtbWatermark = {
+          totalItems: rows.length,
+          latestId,
+          latestUpdated,
+          watermark: `${rows.length}:${latestId}:${latestUpdated}`,
+          checkedAt: Date.now(),
+        };
+        const distinctBranches = rememberFtbBankBranches(extractDistinctBankBranches(rows));
+        return {
+          totalCount: rows.length,
+          totalLoan,
+          availableYears: extractAvailableMortgageYears(rows),
+          availableMkOffices: extractDistinctMkOffices(rows),
+          availableBankBranches: distinctBranches,
+        };
+      },
+      30000,
+      options?.forceRefresh
+    );
+  },
+
   async fetchFtbMortgages(
     userProfile?: any,
-    options?: { branchId?: string; branchName?: string; forceRefresh?: boolean }
+    options?: {
+      branchId?: string;
+      branchName?: string;
+      forceRefresh?: boolean;
+      includeMetadata?: boolean;
+    }
   ): Promise<FtbMortgageRecord[]> {
     const effectiveUser = getEffectiveUser(userProfile);
     const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
@@ -651,7 +1110,8 @@ export const FtbMortgageService = {
       effectiveUser?.branchName || (effectiveUser as any)?.branch_name || (effectiveUser as any)?.branch
     );
     const effectiveBranchKey = isBranchScoped ? assignedBranch.id : options?.branchId || 'all';
-    const cacheKey = `ftb:mortgages:all:${activeUserKey}:${isBranchScoped}:${effectiveBranchKey}`;
+    const includeMetadata = options?.includeMetadata === true;
+    const cacheKey = `ftb:mortgages:all:${activeUserKey}:${isBranchScoped}:${effectiveBranchKey}:${includeMetadata ? 'full' : 'slim'}`;
 
     return cachedPbRequest(
       cacheKey,
@@ -683,7 +1143,7 @@ export const FtbMortgageService = {
           );
         };
 
-        // 1. Direct PocketBase read for built-in authorized users (strict source of truth)
+        // 1. Direct PocketBase read for built-in authorized users (strict source of truth, slim fields by default)
         const canReadPbDirectly =
           !isBranchScoped &&
           hasBuiltInMortgageViewAccess(effectiveUser) &&
@@ -693,8 +1153,11 @@ export const FtbMortgageService = {
           try {
             const pbRes = await safePbGetFullList<any>(FTB_MORTGAGES_COLLECTION, {
               sort: '-created',
-              pageSize: 150,
+              fields: includeMetadata ? undefined : FTB_LIST_FIELDS,
+              pageSize: 200,
+              maxPages: 100,
               skipCache: options?.forceRefresh,
+              cacheTtlMs: 20000,
             });
             if (pbRes.missingCollection) {
               missingFtbCollections.add(FTB_MORTGAGES_COLLECTION);
@@ -710,16 +1173,18 @@ export const FtbMortgageService = {
           }
         }
 
-        // 2. Authoritative server reconciliation (`/api/ftb-mortgages?sync=1`) for branch-scoped viewers or fallback
+        // 2. Authoritative server reconciliation (`/api/ftb-mortgages`) for branch-scoped viewers or fallback
         try {
           const authHeaders = await buildFtbAuthHeaders(effectiveUser);
-          const res = await fetch(`${FTB_MORTGAGES_API_BASE}?sync=1`, { headers: authHeaders });
+          const qs = new URLSearchParams();
+          if (options?.forceRefresh) qs.set('sync', '1');
+          if (!includeMetadata) qs.set('includeMetadata', '0');
+          const res = await fetch(`${FTB_MORTGAGES_API_BASE}?${qs.toString()}`, { headers: authHeaders });
           const ct = res.headers.get('content-type') || '';
           if (res.ok && ct.includes('application/json')) {
             const json = await res.json();
             if (Array.isArray(json?.data) && json?.pbSynced !== false) {
               const results = buildAuthoritativeList(json.data);
-              // Reconcile local cache strictly against server's PocketBase-synced records
               writeLocalFtbMortgages(results);
               return results;
             }
@@ -731,7 +1196,7 @@ export const FtbMortgageService = {
         // Never resurrect stale/deleted records from browser localStorage
         return [];
       },
-      10000,
+      20000,
       options?.forceRefresh
     );
   },
@@ -753,25 +1218,13 @@ export const FtbMortgageService = {
       branchName?: string;
       forceRefresh?: boolean;
     }
-  ): Promise<{
-    data: FtbMortgageRecord[];
-    count: number;
-    page: number;
-    pageSize: number;
-    totalLoan: number;
-    allRecordIds: string[];
-    availableYears?: number[];
-    availableMkOffices?: string[];
-    availableBankBranches?: string[];
-  }> {
+  ): Promise<FtbMortgagesPageResult> {
     const effectiveUser = getEffectiveUser(userProfile);
-    const activeUserKey = String(effectiveUser?.id || effectiveUser?.email || 'anon').trim().toLowerCase();
     const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
     const assignedBranch = resolveBranchMeta(
       effectiveUser?.branchId || (effectiveUser as any)?.branch_id,
       effectiveUser?.branchName || (effectiveUser as any)?.branch_name || (effectiveUser as any)?.branch
     );
-    const effectiveBranchKey = isBranchScoped ? assignedBranch.id : options?.branchId || 'all';
     const safePage = Math.max(1, Math.floor(Number(options?.page) || 1));
     const safePageSize = Math.max(1, Math.min(100, Math.floor(Number(options?.pageSize) || 25)));
     const searchQ = String(options?.search || '').trim();
@@ -785,7 +1238,7 @@ export const FtbMortgageService = {
     const mkOfficeFilter = isBranchScoped ? '' : String(options?.mkOffice || '').trim();
     const bankBranchFilter = String(options?.bankBranch || '').trim();
     const paymentStatusPrnFilter = String(options?.paymentStatusPrn || '').trim();
-    const cacheKey = `ftb:mortgages:page:${activeUserKey}:${isBranchScoped}:${effectiveBranchKey}:${safePage}:${safePageSize}:${searchQ}:${monthFilter}:${yearFilter}:${dateFromFilter}:${dateToFilter}:${mkOfficeFilter.toLowerCase()}:${bankBranchFilter.toLowerCase()}:${paymentStatusPrnFilter.toLowerCase()}`;
+    const cacheKey = buildFtbPageCacheKey(userProfile, options);
 
     return cachedPbRequest(
       cacheKey,
@@ -804,11 +1257,168 @@ export const FtbMortgageService = {
           };
         }
 
-        // Always derive page rows, counts, totals, and filter facets from authoritative PocketBase records
+        if (options?.forceRefresh) {
+          missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
+          clearCollectionMissing(FTB_MORTGAGES_COLLECTION);
+          invalidatePbCache(`pb:list:${FTB_MORTGAGES_COLLECTION}`);
+          invalidatePbCache(`pb:page:${FTB_MORTGAGES_COLLECTION}`);
+        }
+
+        const canReadPbDirectly =
+          !isBranchScoped &&
+          hasBuiltInMortgageViewAccess(effectiveUser) &&
+          Boolean(pb.authStore.isValid && pb.authStore.token);
+
+        // 1. Fast Server-Side Paginated PocketBase Query (slim fields, no metadata blob — scales to 10,000+ rows)
+        const serverFilterSpec = buildFtbPbServerFilter({
+          searchQ,
+          monthFilter,
+          yearFilter,
+          dateFromFilter,
+          dateToFilter,
+          mkOfficeFilter,
+          bankBranchFilter,
+          paymentStatusPrnFilter,
+        });
+
+        if (
+          canReadPbDirectly &&
+          !missingFtbCollections.has(FTB_MORTGAGES_COLLECTION) &&
+          serverFilterSpec.canUseDirectServerPagination
+        ) {
+          try {
+            const [pageRes, facets] = await Promise.all([
+              safePbGetPage<any>(FTB_MORTGAGES_COLLECTION, safePage, safePageSize, {
+                sort: '-created',
+                filter: serverFilterSpec.filter || undefined,
+                fields: FTB_LIST_FIELDS,
+                skipCache: options?.forceRefresh,
+                cacheTtlMs: 15000,
+                strictFilter: true,
+              }),
+              this.fetchFtbSummaryFacets(effectiveUser, { forceRefresh: options?.forceRefresh }),
+            ]);
+
+            if (pageRes.missingCollection) {
+              missingFtbCollections.add(FTB_MORTGAGES_COLLECTION);
+            } else if (!pageRes.error) {
+              missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
+              const normalizedPage = pageRes.items
+                .map((raw) => normalizeFtbRecord(raw))
+                .filter((rec) => Boolean(rec.id));
+
+              let totalLoan = facets.totalLoan;
+              if (serverFilterSpec.filter) {
+                if (pageRes.totalItems === 0) {
+                  totalLoan = 0;
+                } else if (pageRes.totalItems <= normalizedPage.length) {
+                  totalLoan = normalizedPage.reduce(
+                    (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
+                    0
+                  );
+                } else {
+                  const loanRows = await safePbGetFullList<any>(FTB_MORTGAGES_COLLECTION, {
+                    filter: serverFilterSpec.filter,
+                    fields: 'id,loan_amount',
+                    pageSize: 500,
+                    maxPages: 100,
+                    skipCache: options?.forceRefresh,
+                    cacheTtlMs: 15000,
+                  });
+                  if (!loanRows.error && Array.isArray(loanRows.data)) {
+                    totalLoan = loanRows.data.reduce(
+                      (sum, r) => sum + (Number(r?.loan_amount ?? 0) || 0),
+                      0
+                    );
+                  }
+                }
+              }
+
+              const result: FtbMortgagesPageResult = {
+                data: normalizedPage,
+                count: pageRes.totalItems,
+                page: safePage,
+                pageSize: safePageSize,
+                totalLoan,
+                allRecordIds: normalizedPage.map((rec) => String(rec.id)),
+                availableYears: facets.availableYears,
+                availableMkOffices: facets.availableMkOffices,
+                availableBankBranches: facets.availableBankBranches,
+              };
+              setFtbSwrCacheEntry(cacheKey, result);
+              return result;
+            }
+          } catch {
+            // Fall through to slim-list or server-paginated fallback
+          }
+        }
+
+        // 2. Server-side paginated endpoint fallback (branch-scoped viewers or direct PB fallback)
+        if (!canReadPbDirectly || missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)) {
+          try {
+            const authHeaders = await buildFtbAuthHeaders(effectiveUser);
+            const qs = new URLSearchParams({
+              page: String(safePage),
+              limit: String(safePageSize),
+              includeMetadata: '0',
+            });
+            if (options?.forceRefresh) qs.set('sync', '1');
+            if (searchQ) qs.set('search', searchQ);
+            if (monthFilter) qs.set('month', monthFilter);
+            if (yearFilter) qs.set('year', yearFilter);
+            if (dateFromFilter) qs.set('dateFrom', dateFromFilter);
+            if (dateToFilter) qs.set('dateTo', dateToFilter);
+            if (mkOfficeFilter) qs.set('mkOffice', mkOfficeFilter);
+            if (bankBranchFilter) qs.set('bankBranch', bankBranchFilter);
+            if (paymentStatusPrnFilter) qs.set('paymentStatusPrn', paymentStatusPrnFilter);
+
+            const res = await fetch(`${FTB_MORTGAGES_API_BASE}?${qs.toString()}`, {
+              headers: authHeaders,
+            });
+            const ct = res.headers.get('content-type') || '';
+            if (res.ok && ct.includes('application/json')) {
+              const json = await res.json();
+              if (Array.isArray(json?.data) && json?.pbSynced !== false) {
+                const pageRows = json.data
+                  .map((raw: any) => normalizeFtbRecord(raw))
+                  .filter((rec: FtbMortgageRecord) => Boolean(rec.id));
+                const distinctBranches = rememberFtbBankBranches(
+                  Array.isArray(json?.summary?.availableBankBranches)
+                    ? json.summary.availableBankBranches
+                    : extractDistinctBankBranches(pageRows)
+                );
+                const result: FtbMortgagesPageResult = {
+                  data: pageRows,
+                  count: Number(json?.total ?? json?.summary?.totalCount ?? pageRows.length) || 0,
+                  page: safePage,
+                  pageSize: safePageSize,
+                  totalLoan: Number(json?.summary?.totalLoan ?? 0) || 0,
+                  allRecordIds: pageRows.map((rec: FtbMortgageRecord) => String(rec.id)),
+                  availableYears: Array.isArray(json?.summary?.availableYears)
+                    ? json.summary.availableYears
+                    : [],
+                  availableMkOffices: isBranchScoped
+                    ? [assignedBranch.name]
+                    : Array.isArray(json?.summary?.availableMkOffices)
+                      ? json.summary.availableMkOffices
+                      : [],
+                  availableBankBranches: distinctBranches,
+                };
+                setFtbSwrCacheEntry(cacheKey, result);
+                return result;
+              }
+            }
+          } catch {
+            // Fall through to slim list below
+          }
+        }
+
+        // 3. Slim-projected filtered path (for complex alias/PRN-status filters — still excludes heavy metadata!)
         const allRecords = await this.fetchFtbMortgages(userProfile, {
           branchId: options?.branchId,
           branchName: options?.branchName,
           forceRefresh: options?.forceRefresh,
+          includeMetadata: false,
         });
 
         const qLower = searchQ.toLowerCase();
@@ -860,7 +1470,7 @@ export const FtbMortgageService = {
         const from = (safePage - 1) * safePageSize;
         const distinctBranches = rememberFtbBankBranches(extractDistinctBankBranches(allRecords));
 
-        return {
+        const result: FtbMortgagesPageResult = {
           data: filtered.slice(from, from + safePageSize),
           count: filtered.length,
           page: safePage,
@@ -873,8 +1483,10 @@ export const FtbMortgageService = {
             : extractDistinctMkOffices(allRecords),
           availableBankBranches: distinctBranches,
         };
+        setFtbSwrCacheEntry(cacheKey, result);
+        return result;
       },
-      10000,
+      15000,
       options?.forceRefresh
     );
   },
@@ -905,7 +1517,10 @@ export const FtbMortgageService = {
     userProfile?: any,
     options?: { branchId?: string; branchName?: string; forceRefresh?: boolean }
   ): Promise<{ bank_name: string; file_count: number; total_loan: number }> {
-    const records = await this.fetchFtbMortgages(userProfile, options);
+    const records = await this.fetchFtbMortgages(userProfile, {
+      ...options,
+      includeMetadata: false,
+    });
     const matching = records.filter((rec) => !rec.record_year || Number(rec.record_year) === year);
     const totalLoan = matching.reduce(
       (sum, rec) => sum + (Number(rec.loan_amount ?? rec.facility_amount ?? 0) || 0),
@@ -926,6 +1541,7 @@ export const FtbMortgageService = {
     }
     if (isValidPbId(id) && pb.authStore.isValid && pb.authStore.token) {
       try {
+        // Full record fetch (includes `metadata`) lazily on Details/Edit open
         const rec = await pb.collection(FTB_MORTGAGES_COLLECTION).getOne(id, { requestKey: null });
         if (rec) {
           missingFtbCollections.delete(FTB_MORTGAGES_COLLECTION);
@@ -936,15 +1552,34 @@ export const FtbMortgageService = {
         if (isMissingCollectionError(err)) {
           missingFtbCollections.add(FTB_MORTGAGES_COLLECTION);
         } else if (Number(err?.status) === 404) {
-          // Record was deleted in PocketBase: prune local cache immediately and return null
+          // Record was deleted in PocketBase: prune caches immediately and return null
           deleteLocalFtbMortgage(id);
+          pruneRecordFromFtbSwrCache(id);
           invalidateFtbMortgageCache();
           return null;
         }
       }
     }
-    const allLive = await this.fetchFtbMortgages(effectiveUser, { forceRefresh: true });
-    return allLive.find((item) => String(item.id) === String(id)) || null;
+    try {
+      const authHeaders = await buildFtbAuthHeaders(effectiveUser);
+      const res = await fetch(`${FTB_MORTGAGES_API_BASE}/${encodeURIComponent(id)}`, {
+        headers: authHeaders,
+      });
+      if (res.status === 404) {
+        deleteLocalFtbMortgage(id);
+        pruneRecordFromFtbSwrCache(id);
+        invalidateFtbMortgageCache();
+        return null;
+      }
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const json = await res.json();
+        if (json?.data) return normalizeFtbRecord(json.data);
+      }
+    } catch {
+      // Fallback unavailable
+    }
+    return null;
   },
 
   async checkFtbDuplicate(
@@ -952,10 +1587,48 @@ export const FtbMortgageService = {
     userProfile?: any,
     excludeId?: string | null
   ): Promise<MortgageDuplicateMatch | null> {
+    // Strict 3-field duplicate rule: short-circuit immediately if any of the 3 required keys is blank/placeholder
+    const borrowerNorm = String(candidate?.borrower_name || candidate?.client_name || '').trim();
+    const propertyNorm = String(candidate?.property_description || candidate?.description || '').trim();
+    const prnTokens = extractNormalizedPrnTokens(candidate?.prn ?? candidate?.PRN ?? '');
+    if (!borrowerNorm || !propertyNorm || prnTokens.length === 0) {
+      return null;
+    }
+
     const effectiveUser = getEffectiveUser(userProfile);
+    const isBranchScoped = isBranchScopedMortgageViewer(effectiveUser);
+    const canReadPbDirectly =
+      !isBranchScoped &&
+      hasBuiltInMortgageViewAccess(effectiveUser) &&
+      Boolean(pb.authStore.isValid && pb.authStore.token);
+
+    if (canReadPbDirectly && !missingFtbCollections.has(FTB_MORTGAGES_COLLECTION)) {
+      try {
+        const prnFilter = prnTokens
+          .slice(0, 6)
+          .map((token) => `prn ~ "${escapePbFilterValue(token)}"`)
+          .join(' || ');
+        const narrowRes = await safePbGetPage<any>(FTB_MORTGAGES_COLLECTION, 1, 50, {
+          filter: prnFilter,
+          fields: FTB_DUPLICATE_FIELDS,
+          skipCache: true,
+          cacheTtlMs: 0,
+          strictFilter: true,
+        });
+        if (!narrowRes.error && !narrowRes.missingCollection) {
+          return findMortgageDuplicate(candidate, narrowRes.items, excludeId);
+        }
+      } catch {
+        // Fall through to slim list check
+      }
+    }
+
     let existing: FtbMortgageRecord[] = [];
     try {
-      existing = await this.fetchFtbMortgages(effectiveUser, { forceRefresh: true });
+      existing = await this.fetchFtbMortgages(effectiveUser, {
+        forceRefresh: true,
+        includeMetadata: false,
+      });
     } catch {
       existing = [];
     }

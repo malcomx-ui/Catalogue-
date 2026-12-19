@@ -169,6 +169,11 @@ function extractFtbRecordsFromSheets(
   }
 ): any[] {
   const knownBranches = [...(options.knownBankBranches || [])];
+  const knownBranchLookup = new Map<string, string>();
+  knownBranches.forEach((b) => {
+    const k = String(b || '').trim().toLowerCase();
+    if (k && !knownBranchLookup.has(k)) knownBranchLookup.set(k, b);
+  });
   const selectedSheets =
     options.sheetSelection === 'ALL'
       ? sheets
@@ -419,14 +424,17 @@ function extractFtbRecordsFromSheets(
         ['bank branch', 'branch']
       );
       const rawBankBranchTrimmed = rawBankBranch ? String(rawBankBranch).trim() : '';
+      const rawBankBranchLower = rawBankBranchTrimmed.toLowerCase();
       const bankBranchStation = rawBankBranchTrimmed
-        ? canonicalizeBankBranch(rawBankBranchTrimmed, knownBranches)
+        ? knownBranchLookup.get(rawBankBranchLower) ||
+          canonicalizeBankBranch(rawBankBranchTrimmed, knownBranches)
         : '';
-      if (
-        bankBranchStation &&
-        !knownBranches.some((b) => b.toLowerCase() === bankBranchStation.toLowerCase())
-      ) {
-        knownBranches.push(bankBranchStation);
+      if (bankBranchStation) {
+        const canonicalLower = bankBranchStation.toLowerCase();
+        if (!knownBranchLookup.has(canonicalLower)) {
+          knownBranchLookup.set(canonicalLower, bankBranchStation);
+          knownBranches.push(bankBranchStation);
+        }
       }
 
       const rawFirmBranch = getVal(
@@ -755,6 +763,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
     try {
       const liveRows = await FtbMortgageService.fetchFtbMortgages(effectiveUser, {
         forceRefresh: true,
+        includeMetadata: false,
       });
       const verifiedRows = Array.isArray(liveRows) ? liveRows : [];
       if (isMountedRef.current && seq === liveFetchSeqRef.current) {
@@ -831,6 +840,12 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
     return { sourceRowsWithSlash, totalExpandedRecords };
   }, [parsedRecords]);
 
+  // Pre-index live PocketBase records once in a Map/Set so sheet/option changes never re-scan O(n) register rows
+  const existingRegisterIndex = useMemo(
+    () => createMortgageDuplicateIndex(existingRecords),
+    [existingRecords]
+  );
+
   const { newRecords, updateRecords, invalidRecords, duplicateRecords, actionableRecords } = useMemo(() => {
     const fresh: any[] = [];
     const updates: Array<{
@@ -860,7 +875,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
       };
     }
 
-    const dupIndex = createMortgageDuplicateIndex(existingRecords);
+    const uploadIndex = createMortgageDuplicateIndex([]);
     const handledRegisterIds = new Set<string>();
     const isMultiSheetSelection = sheetSelection === 'ALL' && sheets.length > 1;
 
@@ -875,7 +890,8 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
         return;
       }
 
-      const duplicateMatch = dupIndex.findDuplicate(rec);
+      const duplicateMatch =
+        existingRegisterIndex.findDuplicate(rec) || uploadIndex.findDuplicate(rec);
       if (duplicateMatch) {
         if (duplicateMatch.source === 'upload') {
           duplicates.push({
@@ -912,7 +928,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
             match: duplicateMatch,
           });
           actionable.push(rec);
-          dupIndex.add(mergeRes.mergedRecord, {
+          uploadIndex.add(mergeRes.mergedRecord, {
             source: 'upload',
             rowNumber: rowNum,
             sheetName: sheetTag,
@@ -933,7 +949,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
 
       fresh.push(rec);
       actionable.push(rec);
-      dupIndex.add(rec, { source: 'upload', rowNumber: rowNum, sheetName: sheetTag });
+      uploadIndex.add(rec, { source: 'upload', rowNumber: rowNum, sheetName: sheetTag });
     });
 
     return {
@@ -945,7 +961,7 @@ export const FtbImportExcelModal: React.FC<FtbImportExcelModalProps> = ({
     };
   }, [
     parsedRecords,
-    existingRecords,
+    existingRegisterIndex,
     liveRecordsReady,
     loadingExistingRecords,
     parseVersion,
