@@ -132,43 +132,43 @@ export default function MortgageRegisterTable({
 
       {/* Lightweight Paginated Register Table */}
       <div className="mortgage-print-table-wrap w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth">
-        <table className="mortgage-print-table w-full min-w-[740px] text-left text-xs border-collapse">
+        <table className="mortgage-print-table w-full min-w-[820px] text-left text-xs border-collapse">
           <thead className="bg-slate-50/90 dark:bg-slate-800/60 print:bg-slate-50 border-b border-slate-200/80 dark:border-slate-800">
             <tr className="divide-x divide-slate-200/60 dark:divide-slate-800 print:divide-x-0">
-              <th className="w-9 py-2 px-1.5 text-center text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
+              <th className="w-10 py-2.5 px-2 text-center text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
                 No.
               </th>
-              <th className="w-[96px] py-2 px-2 text-left text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
+              <th className="w-[104px] py-2.5 px-2.5 text-left text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
                 Date Received
               </th>
-              <th className="min-w-[180px] py-2 px-2 text-left text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
+              <th className="min-w-[240px] max-w-[360px] py-2.5 px-3 text-left text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
                 Client Name
               </th>
-              <th className="w-[104px] py-2 px-2 text-left text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
+              <th className="min-w-[136px] py-2.5 px-3 text-left text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
                 RIM No
               </th>
-              <th className="print-col-num w-[116px] py-2 px-2 text-right text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
-                Loan Amount
+              <th className="print-col-num w-[132px] py-2.5 px-2.5 text-right text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
+                Loan Amount (UGX)
               </th>
-              <th className="print-col-num w-[116px] py-2 px-2 text-right text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
-                Grand Total
+              <th className="print-col-num w-[132px] py-2.5 px-2.5 text-right text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
+                Grand Total (UGX)
               </th>
-              <th className="w-[96px] py-2 px-2 text-left text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
+              <th className="w-[104px] py-2.5 px-2.5 text-left text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
                 Date Returned
               </th>
               {hasActions && (
-                <th className="print:hidden w-[56px] py-2 px-2 text-right text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
+                <th className="print:hidden w-[64px] py-2.5 px-2.5 text-right text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide whitespace-nowrap">
                   Actions
                 </th>
               )}
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900 print:bg-white text-slate-800 dark:text-slate-200 print:text-slate-800 leading-tight">
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900 print:bg-white text-slate-800 dark:text-slate-200 print:text-slate-800 leading-snug">
             {loading ? (
               Array.from({ length: Math.min(pageSize, 8) }).map((_, i) => (
                 <tr key={`skeleton-${i}`} className="animate-pulse">
-                  <td colSpan={colSpanCount} className="py-2 px-3">
+                  <td colSpan={colSpanCount} className="py-2.5 px-3">
                     <div className="h-3.5 bg-slate-100 dark:bg-slate-800 rounded w-full" />
                   </td>
                 </tr>
@@ -205,18 +205,18 @@ export default function MortgageRegisterTable({
                       onInspectRecord ? 'cursor-pointer focus:outline-none focus:bg-blue-50/60 dark:focus:bg-slate-800/70' : ''
                     }`}
                   >
-                    <td className="py-1.5 px-1.5 text-center text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                    <td className="py-2.5 px-2 text-center text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 whitespace-nowrap">
                       {rowNo}
                     </td>
-                    <td className="print-col-text py-1.5 px-2 text-left text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                    <td className="print-col-text py-2.5 px-2.5 text-left text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
                       {receiptText}
                     </td>
                     <td
-                      className="print-col-text py-1.5 px-2 text-left text-xs font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[240px]"
+                      className="print-col-text py-2.5 px-3 text-left text-xs font-semibold text-slate-900 dark:text-slate-100 min-w-[240px] max-w-[360px]"
                       title={clientText}
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="truncate">{clientText}</span>
+                        <span className="break-words">{clientText}</span>
                         {!canModifyRow && (
                           <span
                             className="print:hidden text-amber-600 dark:text-amber-400 inline-flex shrink-0"
@@ -227,21 +227,21 @@ export default function MortgageRegisterTable({
                         )}
                       </div>
                     </td>
-                    <td className="print-col-text py-1.5 px-2 text-left text-[11px] font-mono tabular-nums font-medium text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                    <td className="print-col-text py-2.5 px-3 text-left text-xs font-mono tabular-nums font-medium text-blue-600 dark:text-blue-400 whitespace-nowrap min-w-[136px]">
                       {rimText}
                     </td>
-                    <td className="print-col-num py-1.5 px-2 text-right text-[11px] font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                    <td className="print-col-num py-2.5 px-2.5 text-right text-xs font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                       {formatAmount(item.loan_amount)}
                     </td>
-                    <td className="print-col-num py-1.5 px-2 text-right text-[11px] font-mono tabular-nums font-bold text-blue-700 dark:text-blue-400 whitespace-nowrap">
+                    <td className="print-col-num py-2.5 px-2.5 text-right text-xs font-mono tabular-nums font-bold text-blue-700 dark:text-blue-400 whitespace-nowrap">
                       {formatAmount(item.grand_total)}
                     </td>
-                    <td className="print-col-text py-1.5 px-2 text-left text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                    <td className="print-col-text py-2.5 px-2.5 text-left text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
                       {returnText}
                     </td>
                     {hasActions && (
                       <td
-                        className="print:hidden py-1.5 px-2 text-right whitespace-nowrap"
+                        className="print:hidden py-2.5 px-2.5 text-right whitespace-nowrap"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <RowActionMenu

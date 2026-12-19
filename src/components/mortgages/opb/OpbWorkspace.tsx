@@ -92,6 +92,18 @@ const formatUgx = (val?: number | null): string => {
   return `UGX ${n.toLocaleString()}`;
 };
 
+const formatTableAmount = (val?: number | null): string => {
+  const n = Number(val || 0);
+  if (!Number.isFinite(n) || n === 0) return '-';
+  return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+};
+
+const formatTableDueBalance = (val?: number | null): string => {
+  const n = Number(val || 0);
+  if (!Number.isFinite(n) || n <= 0) return 'Nil';
+  return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+};
+
 const formatDateShort = (raw?: string | null): string => {
   const clean = String(raw || '').trim();
   if (!clean) return '-';
@@ -1497,49 +1509,49 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
           <>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse table-auto">
-                <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#8A9DB2] uppercase tracking-wide text-[10px] leading-tight">
+                <thead className="bg-[#F5F6F7] dark:bg-[#171C22] border-b border-[#D9DFE6] dark:border-[#2E3742] text-[#556B82] dark:text-[#8A9DB2] uppercase tracking-wide text-[10.5px] leading-snug">
                   <tr>
-                    <th className="py-2 px-1.5 font-semibold text-center align-bottom whitespace-nowrap tabular-nums w-9">
+                    <th className="py-2.5 px-2 font-semibold text-center align-bottom whitespace-nowrap tabular-nums w-10">
                       No.
                     </th>
-                    <th className="py-2 px-2 font-semibold text-left align-bottom whitespace-normal w-[88px]">
+                    <th className="py-2.5 px-2.5 font-semibold text-left align-bottom whitespace-normal w-[100px]">
                       Date of Instruction
                     </th>
-                    <th className="py-2 px-2 font-semibold text-left align-bottom whitespace-normal min-w-[175px] max-w-[250px]">
+                    <th className="py-2.5 px-3 font-semibold text-left align-bottom whitespace-normal min-w-[260px] max-w-[380px]">
                       Borrower / Client Name &amp; Description
                     </th>
-                    <th className="py-2 px-2 font-semibold text-left align-bottom whitespace-normal w-[108px]">
+                    <th className="py-2.5 px-2.5 font-semibold text-left align-bottom whitespace-normal min-w-[115px] max-w-[145px]">
                       Type of Mortgage
                     </th>
-                    <th className="py-2 px-2 font-semibold text-right align-bottom whitespace-nowrap tabular-nums">
-                      Loan Amount
+                    <th className="py-2.5 px-2.5 font-semibold text-right align-bottom whitespace-nowrap tabular-nums">
+                      Loan Amount (UGX)
                     </th>
-                    <th className="py-2 px-2 font-semibold text-left align-bottom whitespace-nowrap">
+                    <th className="py-2.5 px-3 font-semibold text-left align-bottom whitespace-nowrap min-w-[165px] max-w-[220px]">
                       PRN
                     </th>
-                    <th className="py-2 px-2 font-semibold text-left align-bottom whitespace-nowrap w-[84px]">
+                    <th className="py-2.5 px-2.5 font-semibold text-left align-bottom whitespace-nowrap w-[96px]">
                       PRN Status
                     </th>
-                    <th className="py-2 px-1.5 font-semibold text-right align-bottom whitespace-nowrap tabular-nums">
-                      Grand Total
+                    <th className="py-2.5 px-2.5 font-semibold text-right align-bottom whitespace-nowrap tabular-nums">
+                      Grand Total (UGX)
                     </th>
-                    <th className="py-2 px-1.5 font-bold text-right align-bottom whitespace-nowrap tabular-nums text-emerald-800 dark:text-emerald-300">
-                      Amount Paid
+                    <th className="py-2.5 px-2.5 font-bold text-right align-bottom whitespace-nowrap tabular-nums text-emerald-800 dark:text-emerald-300">
+                      Amount Paid (UGX)
                     </th>
-                    <th className="py-2 px-1.5 font-semibold text-right align-bottom whitespace-nowrap tabular-nums text-amber-800 dark:text-amber-300">
-                      Due Bal
+                    <th className="py-2.5 px-2.5 font-semibold text-right align-bottom whitespace-nowrap tabular-nums text-amber-800 dark:text-amber-300">
+                      Due Bal (UGX)
                     </th>
-                    <th className="py-2 px-1.5 font-semibold text-left align-bottom whitespace-normal w-[88px]">
+                    <th className="py-2.5 px-2.5 font-semibold text-left align-bottom whitespace-normal w-[104px]">
                       Status of Payment
                     </th>
                     {showActionsColumn && (
-                      <th className="py-2 px-1.5 font-semibold text-right align-bottom whitespace-nowrap w-[84px]">
+                      <th className="py-2.5 px-2.5 font-semibold text-right align-bottom whitespace-nowrap w-[92px]">
                         Actions
                       </th>
                     )}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#EBEEF2] dark:divide-[#2E3742] leading-tight">
+                <tbody className="divide-y divide-[#EBEEF2] dark:divide-[#2E3742] leading-snug">
                   {filteredRecords.map((rec, idx) => {
                     const rowNumber = (page - 1) * pageSize + idx + 1;
                     const formattedInstructionDate = formatDateShort(
@@ -1576,22 +1588,22 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                         title="Click to view mortgage file details"
                         className="hover:bg-[#F5F6F7]/80 dark:hover:bg-[#24394E]/30 transition-colors cursor-pointer focus:outline-none focus:bg-[#EBF5FF]/60 dark:focus:bg-[#24394E]/40"
                       >
-                        <td className="py-1.5 px-1.5 text-center align-top font-mono text-[11px] tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap w-9">
+                        <td className="py-2.5 px-2 text-center align-top font-mono text-xs tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap w-10">
                           {rowNumber}
                         </td>
-                        <td className="py-1.5 px-2 text-left align-top font-mono text-[11px] tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap w-[88px]">
+                        <td className="py-2.5 px-2.5 text-left align-top font-mono text-xs tabular-nums text-[#556B82] dark:text-[#8A9DB2] whitespace-nowrap w-[100px]">
                           {formattedInstructionDate}
                         </td>
-                        <td className="py-1.5 px-2 text-left align-top whitespace-normal min-w-[175px] max-w-[250px]">
+                        <td className="py-2.5 px-3 text-left align-top whitespace-normal min-w-[260px] max-w-[380px]">
                           <div
-                            className="text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-tight line-clamp-1 break-words"
+                            className="text-xs font-semibold text-[#1D2D3E] dark:text-[#EAECEE] leading-snug break-words"
                             title={rec.borrower_name || undefined}
                           >
                             {rec.borrower_name || '-'}
                           </div>
                           {rec.property_description && (
                             <div
-                              className="text-[11px] text-[#556B82] dark:text-[#8A9DB2] mt-0.5 leading-tight line-clamp-2 break-words"
+                              className="text-[11.5px] text-[#556B82] dark:text-[#8A9DB2] mt-1 leading-snug line-clamp-3 break-words"
                               title={rec.property_description}
                             >
                               {rec.property_description}
@@ -1599,7 +1611,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                           )}
                           {rec.comments && (
                             <div
-                              className="text-[11px] text-blue-600 dark:text-blue-400 mt-0.5 italic leading-tight line-clamp-2 break-words"
+                              className="text-[11.5px] text-blue-600 dark:text-blue-400 mt-1 italic leading-snug line-clamp-3 break-words"
                               title={rec.comments}
                             >
                               Note: {rec.comments}
@@ -1607,7 +1619,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                           )}
                           {isSettledRecord && (
                             <div
-                              className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5 leading-tight truncate"
+                              className="text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-400 mt-1 leading-snug truncate"
                               title={[
                                 'Settled',
                                 lifecycleState.settled_date,
@@ -1627,21 +1639,21 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                           )}
                         </td>
                         <td
-                          className="py-1.5 px-2 text-left align-top text-[11px] text-[#1D2D3E] dark:text-[#EAECEE] whitespace-normal break-words w-[108px] max-w-[128px] leading-tight"
+                          className="py-2.5 px-2.5 text-left align-top text-xs text-[#1D2D3E] dark:text-[#EAECEE] whitespace-normal break-words min-w-[115px] max-w-[145px] leading-snug"
                           title={rec.type_of_mortgage || undefined}
                         >
                           <span className="line-clamp-2">{rec.type_of_mortgage || '-'}</span>
                         </td>
-                        <td className="py-1.5 px-2 text-right align-top font-mono text-[11px] tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
-                          {formatUgx(rec.loan_amount)}
+                        <td className="py-2.5 px-2.5 text-right align-top font-mono text-xs tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
+                          {formatTableAmount(rec.loan_amount)}
                         </td>
-                        <td className="py-1.5 px-2 text-left align-top font-mono text-[11px] tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] whitespace-normal break-all min-w-[100px] max-w-[140px]">
+                        <td className="py-2.5 px-3 text-left align-top font-mono text-xs tabular-nums font-semibold text-[#0070F2] dark:text-[#4DB1FF] whitespace-normal min-w-[165px] max-w-[220px]">
                           {prnParts.length > 0 ? (
-                            <div className="flex flex-col items-start gap-0.5">
+                            <div className="flex flex-col items-start gap-1">
                               {prnParts.map((part, prnIdx) => (
                                 <span
                                   key={`${rec.id}-prn-${prnIdx}`}
-                                  className="leading-tight"
+                                  className="leading-snug break-words"
                                 >
                                   {part}
                                 </span>
@@ -1651,7 +1663,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                             '-'
                           )}
                         </td>
-                        <td className="py-1.5 px-2 text-left align-top text-[11px] whitespace-nowrap w-[84px]">
+                        <td className="py-2.5 px-2.5 text-left align-top text-xs whitespace-nowrap w-[96px]">
                           {prnStatus ? (
                             <span
                               className={
@@ -1666,39 +1678,39 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                             <span className="text-[#556B82] dark:text-[#8A9DB2]">-</span>
                           )}
                         </td>
-                        <td className="py-1.5 px-1.5 text-right align-top font-mono text-[11px] tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
-                          {formatUgx(rec.grand_total)}
+                        <td className="py-2.5 px-2.5 text-right align-top font-mono text-xs tabular-nums font-semibold text-[#1D2D3E] dark:text-[#EAECEE] whitespace-nowrap">
+                          {formatTableAmount(rec.grand_total)}
                         </td>
-                        <td className="py-1.5 px-1.5 text-right align-top font-mono text-[11px] tabular-nums font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                          {formatUgx(rec.amount_paid)}
+                        <td className="py-2.5 px-2.5 text-right align-top font-mono text-xs tabular-nums font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                          {formatTableAmount(rec.amount_paid)}
                         </td>
                         {(() => {
                           const dueBal = computeDueBalance(rec.grand_total, rec.amount_paid);
                           return (
-                            <td className="py-1.5 px-1.5 text-right align-top font-mono text-[11px] tabular-nums whitespace-nowrap">
+                            <td className="py-2.5 px-2.5 text-right align-top font-mono text-xs tabular-nums whitespace-nowrap">
                               {dueBal <= 0 ? (
                                 <span className="font-bold text-emerald-600 dark:text-emerald-400">
                                   Nil
                                 </span>
                               ) : (
                                 <span className="font-semibold text-amber-700 dark:text-amber-300">
-                                  {formatDueBalance(dueBal)}
+                                  {formatTableDueBalance(dueBal)}
                                 </span>
                               )}
                             </td>
                           );
                         })()}
                         <td
-                          className={`py-1.5 px-1.5 text-left align-top text-[11px] whitespace-nowrap w-[88px] ${statusColorClass}`}
+                          className={`py-2.5 px-2.5 text-left align-top text-xs whitespace-nowrap w-[104px] ${statusColorClass}`}
                         >
                           {paymentStatus}
                         </td>
                         {showActionsColumn && (
                           <td
-                            className="py-1.5 px-1.5 text-right align-top whitespace-nowrap w-[84px]"
+                            className="py-2.5 px-2.5 text-right align-top whitespace-nowrap w-[92px]"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <div className="inline-flex items-center justify-end gap-1">
+                            <div className="inline-flex items-center justify-end gap-1.5">
                               {!isSettledRecord && canMarkSettled && (
                                 <button
                                   type="button"
@@ -1706,7 +1718,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                                     e.stopPropagation();
                                     setSettlementModalState({ mode: 'settle', record: rec });
                                   }}
-                                  className="p-1 rounded border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition cursor-pointer"
+                                  className="p-1.5 rounded border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition cursor-pointer"
                                   title="Mark as Settled"
                                 >
                                   <FileCheck2 className="w-3.5 h-3.5" />
@@ -1719,7 +1731,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                                     e.stopPropagation();
                                     setSettlementModalState({ mode: 'reopen', record: rec });
                                   }}
-                                  className="p-1 rounded border border-amber-200 dark:border-amber-800/70 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition cursor-pointer"
+                                  className="p-1.5 rounded border border-amber-200 dark:border-amber-800/70 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition cursor-pointer"
                                   title="Reopen to Active (Approver / Super Admin)"
                                 >
                                   <RotateCcw className="w-3.5 h-3.5" />
@@ -1733,7 +1745,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                                       e.stopPropagation();
                                       openEditModal(rec);
                                     }}
-                                    className="p-1 rounded border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
+                                    className="p-1.5 rounded border border-[#D9DFE6] dark:border-[#2E3742] text-[#1D2D3E] dark:text-[#EAECEE] hover:bg-[#F5F6F7] dark:hover:bg-[#24394E]/40 transition cursor-pointer"
                                     title="Edit record"
                                   >
                                     <Edit3 className="w-3.5 h-3.5" />
@@ -1745,7 +1757,7 @@ export const OpbWorkspace: React.FC<OpbWorkspaceProps> = ({
                                       e.stopPropagation();
                                       handleDelete(rec);
                                     }}
-                                    className="p-1 rounded border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer disabled:opacity-45"
+                                    className="p-1.5 rounded border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer disabled:opacity-45"
                                     title="Delete record"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
