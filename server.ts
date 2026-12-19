@@ -3,6 +3,7 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import { createCasesRouter } from './src/server/postgresCases.ts';
@@ -12,9 +13,11 @@ import {
   deriveMortgagePaymentStatus,
   normalizePaymentHistory,
 } from './src/utils/mortgagePayment.ts';
-import {
+import type {
   MortgageFileLifecycleStatus,
   MortgageLifecycleEvent,
+} from './src/utils/mortgageLifecycle.ts';
+import {
   createLifecycleEventId,
   extractMortgageLifecycleState,
   matchesMortgageLifecycleFilter,
@@ -49,8 +52,14 @@ let cachedPbSuperuserToken: { token: string; expiresAt: number } | null = null;
 
 async function pbRequest<T = any>(
   apiPath: string,
-  options: { method?: string; token?: string; body?: any } = {}
+  options: { method?: string; token?: string; body?: any; timeoutMs?: number } = {}
 ): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> {
+  const effectiveTimeoutMs =
+    typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : 15000;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), effectiveTimeoutMs);
   try {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -66,6 +75,7 @@ async function pbRequest<T = any>(
       method: options.method || 'GET',
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
     });
     const json = await res.json().catch(() => null);
     if (!res.ok) {
@@ -86,12 +96,17 @@ async function pbRequest<T = any>(
     }
     return { ok: true, status: res.status, data: json };
   } catch (err: any) {
+    const isAbort = err?.name === 'AbortError';
     return {
       ok: false,
       status: 0,
       data: null,
-      error: err?.message || 'Unable to reach the authentication server.',
+      error: isAbort
+        ? `Central database request timed out after ${effectiveTimeoutMs}ms.`
+        : err?.message || 'Unable to reach the authentication server.',
     };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -121,39 +136,44 @@ async function pbVerifyUserToken(token: string): Promise<any | null> {
   return session?.record || null;
 }
 
-async function getPbSuperuserToken(): Promise<string | null> {
-  if (cachedPbSuperuserToken && cachedPbSuperuserToken.expiresAt > Date.now()) {
-    return cachedPbSuperuserToken.token;
-  }
-  const adminEmail = String(
-    process.env.POCKETBASE_ADMIN_EMAIL || process.env.PB_ADMIN_EMAIL || ''
-  ).trim();
-  const adminPassword = String(
-    process.env.POCKETBASE_ADMIN_PASSWORD || process.env.PB_ADMIN_PASSWORD || ''
-  ).trim();
-  if (!adminEmail || !adminPassword) {
-    return null;
-  }
-
-  // PocketBase v0.23+ uses /api/collections/_superusers/auth-with-password; older PB uses /api/admins/auth-with-password
-  const endpoints = [
-    '/api/collections/_superusers/auth-with-password',
-    '/api/admins/auth-with-password',
-  ];
-  for (const endpoint of endpoints) {
-    const res = await pbRequest<any>(endpoint, {
-      method: 'POST',
-      body: { identity: adminEmail, password: adminPassword },
-    });
-    if (res.ok && res.data?.token) {
-      cachedPbSuperuserToken = {
-        token: String(res.data.token).replace(/^Bearer\s+/i, '').trim(),
-        expiresAt: Date.now() + 10 * 60 * 1000,
-      };
+async function getPbSuperuserToken(options?: { timeoutMs?: number }): Promise<string | null> {
+  try {
+    if (cachedPbSuperuserToken && cachedPbSuperuserToken.expiresAt > Date.now()) {
       return cachedPbSuperuserToken.token;
     }
+    const adminEmail = String(
+      process.env.POCKETBASE_ADMIN_EMAIL || process.env.PB_ADMIN_EMAIL || ''
+    ).trim();
+    const adminPassword = String(
+      process.env.POCKETBASE_ADMIN_PASSWORD || process.env.PB_ADMIN_PASSWORD || ''
+    ).trim();
+    if (!adminEmail || !adminPassword) {
+      return null;
+    }
+
+    // PocketBase v0.23+ uses /api/collections/_superusers/auth-with-password; older PB uses /api/admins/auth-with-password
+    const endpoints = [
+      '/api/collections/_superusers/auth-with-password',
+      '/api/admins/auth-with-password',
+    ];
+    for (const endpoint of endpoints) {
+      const res = await pbRequest<any>(endpoint, {
+        method: 'POST',
+        body: { identity: adminEmail, password: adminPassword },
+        timeoutMs: options?.timeoutMs,
+      });
+      if (res.ok && res.data?.token) {
+        cachedPbSuperuserToken = {
+          token: String(res.data.token).replace(/^Bearer\s+/i, '').trim(),
+          expiresAt: Date.now() + 10 * 60 * 1000,
+        };
+        return cachedPbSuperuserToken.token;
+      }
+    }
+    return null;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 function formatServerPbError(res: { status: number; data: any; error?: string }, fallback: string): string {
@@ -639,22 +659,39 @@ function resolveServerPort(): number {
   const portArgIndex = process.argv.indexOf('--port');
   if (portArgIndex !== -1 && process.argv[portArgIndex + 1]) {
     const val = Number(process.argv[portArgIndex + 1]);
-    if (!isNaN(val) && val > 0) return val;
+    if (Number.isFinite(val) && val > 0) return val;
   }
-  if (process.env.NODE_ENV !== 'production') {
+  if (process.env.NODE_ENV === 'development' && !process.env.K_SERVICE) {
     return 3000;
   }
-  return Number(process.env.PORT) || 3000;
+  const envPort = Number(process.env.PORT);
+  return Number.isFinite(envPort) && envPort > 0 ? envPort : 3000;
 }
 
 const PORT = resolveServerPort();
-const DB_DIR = path.resolve(__dirname, 'server_data');
-const DB_FILE = path.resolve(DB_DIR, 'firm_database.json');
 
-// Ensure database directory exists
-if (!fs.existsSync(DB_DIR)) {
-  fs.mkdirSync(DB_DIR, { recursive: true });
+function resolveWritableDbDir(): string {
+  const primaryDir = path.resolve(__dirname, 'server_data');
+  try {
+    if (!fs.existsSync(primaryDir)) {
+      fs.mkdirSync(primaryDir, { recursive: true });
+    }
+    return primaryDir;
+  } catch {
+    const fallbackDir = path.resolve(os.tmpdir(), 'mk_server_data');
+    try {
+      if (!fs.existsSync(fallbackDir)) {
+        fs.mkdirSync(fallbackDir, { recursive: true });
+      }
+    } catch {
+      // Fail-soft: proceed with in-memory defaults if filesystem is read-only
+    }
+    return fallbackDir;
+  }
 }
+
+const DB_DIR = resolveWritableDbDir();
+const DB_FILE = path.resolve(DB_DIR, 'firm_database.json');
 
 // Initial Clean Database structure (Zero demo records for client file safety)
 const DEFAULT_DATABASE = {
@@ -1088,9 +1125,13 @@ const DEFAULT_DATABASE = {
   systemSettings: null as any,
 };
 
-// Initialize file if not present
-if (!fs.existsSync(DB_FILE)) {
-  fs.writeFileSync(DB_FILE, JSON.stringify(DEFAULT_DATABASE, null, 2), 'utf-8');
+// Initialize file if not present (fail-soft so read-only containers never crash startup)
+try {
+  if (!fs.existsSync(DB_FILE)) {
+    fs.writeFileSync(DB_FILE, JSON.stringify(DEFAULT_DATABASE, null, 2), 'utf-8');
+  }
+} catch (err) {
+  console.warn('[MK Central Core] Initial database file write skipped:', (err as Error)?.message || err);
 }
 
 function readDatabase(): typeof DEFAULT_DATABASE {
@@ -2160,11 +2201,12 @@ app.use((req, res, next) => {
 });
 
 // Central Multi-Computer Database API Endpoints
-app.get('/api/health', (req: Request, res: Response) => {
-  res.json({
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(200).json({
+    ok: true,
     status: 'online',
     server: 'MK Central Litigation Backend (Multi-Workstation Sync)',
-    databaseFile: DB_FILE,
     timestamp: new Date().toISOString(),
   });
 });
@@ -3664,131 +3706,146 @@ function normalizeServerMortgageAccessRecord(raw: any): Record<string, any> {
   };
 }
 
-async function bootstrapMortgageAccessRequestsCollection(suToken: string): Promise<{
+async function bootstrapMortgageAccessRequestsCollection(
+  suToken: string,
+  options?: { timeoutMs?: number }
+): Promise<{
   ok: boolean;
   created?: boolean;
   addedFields: string[];
   rulesUpdated: boolean;
   error?: string;
 }> {
-  const existingRes = await pbRequest<any>(`/api/collections/${MORTGAGE_ACCESS_COLLECTION}`, {
-    method: 'GET',
-    token: suToken,
-  });
-
-  if (!existingRes.ok && existingRes.status === 404) {
-    const createRes = await pbRequest<any>('/api/collections', {
-      method: 'POST',
+  try {
+    const timeoutMs = options?.timeoutMs;
+    const existingRes = await pbRequest<any>(`/api/collections/${MORTGAGE_ACCESS_COLLECTION}`, {
+      method: 'GET',
       token: suToken,
-      body: {
-        name: MORTGAGE_ACCESS_COLLECTION,
-        type: 'base',
-        ...MORTGAGE_ACCESS_PB_RULES,
-        fields: [
-          ...MORTGAGE_ACCESS_PB_FIELDS,
-          { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
-          { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true },
-        ],
-        indexes: [
-          `CREATE INDEX idx_${MORTGAGE_ACCESS_COLLECTION}_user_id ON ${MORTGAGE_ACCESS_COLLECTION} (user_id)`,
-          `CREATE INDEX idx_${MORTGAGE_ACCESS_COLLECTION}_status ON ${MORTGAGE_ACCESS_COLLECTION} (status)`,
-        ],
-      },
+      timeoutMs,
     });
-    if (!createRes.ok) {
+
+    if (!existingRes.ok && existingRes.status === 404) {
+      const createRes = await pbRequest<any>('/api/collections', {
+        method: 'POST',
+        token: suToken,
+        timeoutMs,
+        body: {
+          name: MORTGAGE_ACCESS_COLLECTION,
+          type: 'base',
+          ...MORTGAGE_ACCESS_PB_RULES,
+          fields: [
+            ...MORTGAGE_ACCESS_PB_FIELDS,
+            { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
+            { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true },
+          ],
+          indexes: [
+            `CREATE INDEX idx_${MORTGAGE_ACCESS_COLLECTION}_user_id ON ${MORTGAGE_ACCESS_COLLECTION} (user_id)`,
+            `CREATE INDEX idx_${MORTGAGE_ACCESS_COLLECTION}_status ON ${MORTGAGE_ACCESS_COLLECTION} (status)`,
+          ],
+        },
+      });
+      if (!createRes.ok) {
+        return {
+          ok: false,
+          addedFields: [],
+          rulesUpdated: false,
+          error: formatServerPbError(createRes, 'Failed to create mortgage_access_requests collection.'),
+        };
+      }
+      return {
+        ok: true,
+        created: true,
+        addedFields: MORTGAGE_ACCESS_PB_FIELDS.map((f) => f.name),
+        rulesUpdated: true,
+      };
+    }
+
+    if (!existingRes.ok || !existingRes.data) {
       return {
         ok: false,
         addedFields: [],
         rulesUpdated: false,
-        error: formatServerPbError(createRes, 'Failed to create mortgage_access_requests collection.'),
+        error: formatServerPbError(existingRes, 'Failed to inspect mortgage_access_requests collection.'),
       };
     }
-    return {
-      ok: true,
-      created: true,
-      addedFields: MORTGAGE_ACCESS_PB_FIELDS.map((f) => f.name),
-      rulesUpdated: true,
-    };
-  }
 
-  if (!existingRes.ok || !existingRes.data) {
+    const col = existingRes.data;
+    const usesV23Fields = Array.isArray(col.fields);
+    const currentList: any[] = usesV23Fields
+      ? col.fields.map((f: any) => ({ ...f }))
+      : Array.isArray(col.schema)
+        ? col.schema.map((f: any) => ({ ...f }))
+        : [];
+    const byName = new Map<string, any>();
+    currentList.forEach((f: any) => {
+      const nm = String(f?.name || '').trim();
+      if (nm) byName.set(nm, f);
+    });
+
+    const addedFields: string[] = [];
+    for (const fieldDef of MORTGAGE_ACCESS_PB_FIELDS) {
+      if (!byName.has(fieldDef.name)) {
+        const nextField = usesV23Fields
+          ? { ...fieldDef }
+          : {
+              name: fieldDef.name,
+              type: fieldDef.type,
+              required: Boolean(fieldDef.required),
+              options:
+                fieldDef.type === 'select'
+                  ? { maxSelect: fieldDef.maxSelect ?? 1, values: fieldDef.values ?? [] }
+                  : {},
+            };
+        currentList.push(nextField);
+        byName.set(fieldDef.name, nextField);
+        addedFields.push(fieldDef.name);
+      }
+    }
+
+    if (usesV23Fields) {
+      const createdField = byName.get('created') || { name: 'created', type: 'autodate', onCreate: true, onUpdate: false };
+      const updatedField = byName.get('updated') || { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true };
+      const withoutAutodates = currentList.filter((f: any) => f?.name !== 'created' && f?.name !== 'updated');
+      currentList.length = 0;
+      currentList.push(...withoutAutodates, createdField, updatedField);
+    }
+
+    const patchBody: Record<string, any> = usesV23Fields
+      ? { fields: currentList }
+      : { schema: currentList };
+    let rulesUpdated = false;
+    (Object.keys(MORTGAGE_ACCESS_PB_RULES) as Array<keyof typeof MORTGAGE_ACCESS_PB_RULES>).forEach((rk) => {
+      if (String(col[rk] ?? '') !== String(MORTGAGE_ACCESS_PB_RULES[rk])) {
+        patchBody[rk] = MORTGAGE_ACCESS_PB_RULES[rk];
+        rulesUpdated = true;
+      }
+    });
+
+    if (addedFields.length === 0 && !rulesUpdated) {
+      return { ok: true, addedFields: [], rulesUpdated: false };
+    }
+
+    const patchRes = await pbRequest<any>(
+      `/api/collections/${encodeURIComponent(col.id || MORTGAGE_ACCESS_COLLECTION)}`,
+      { method: 'PATCH', token: suToken, body: patchBody, timeoutMs }
+    );
+    if (!patchRes.ok) {
+      return {
+        ok: false,
+        addedFields: [],
+        rulesUpdated: false,
+        error: formatServerPbError(patchRes, 'Failed to update mortgage_access_requests schema.'),
+      };
+    }
+    return { ok: true, addedFields, rulesUpdated };
+  } catch (err: any) {
     return {
       ok: false,
       addedFields: [],
       rulesUpdated: false,
-      error: formatServerPbError(existingRes, 'Failed to inspect mortgage_access_requests collection.'),
+      error: err?.message || 'Failed to sync mortgage_access_requests schema.',
     };
   }
-
-  const col = existingRes.data;
-  const usesV23Fields = Array.isArray(col.fields);
-  const currentList: any[] = usesV23Fields
-    ? col.fields.map((f: any) => ({ ...f }))
-    : Array.isArray(col.schema)
-      ? col.schema.map((f: any) => ({ ...f }))
-      : [];
-  const byName = new Map<string, any>();
-  currentList.forEach((f: any) => {
-    const nm = String(f?.name || '').trim();
-    if (nm) byName.set(nm, f);
-  });
-
-  const addedFields: string[] = [];
-  for (const fieldDef of MORTGAGE_ACCESS_PB_FIELDS) {
-    if (!byName.has(fieldDef.name)) {
-      const nextField = usesV23Fields
-        ? { ...fieldDef }
-        : {
-            name: fieldDef.name,
-            type: fieldDef.type,
-            required: Boolean(fieldDef.required),
-            options:
-              fieldDef.type === 'select'
-                ? { maxSelect: fieldDef.maxSelect ?? 1, values: fieldDef.values ?? [] }
-                : {},
-          };
-      currentList.push(nextField);
-      byName.set(fieldDef.name, nextField);
-      addedFields.push(fieldDef.name);
-    }
-  }
-
-  if (usesV23Fields) {
-    const createdField = byName.get('created') || { name: 'created', type: 'autodate', onCreate: true, onUpdate: false };
-    const updatedField = byName.get('updated') || { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true };
-    const withoutAutodates = currentList.filter((f: any) => f?.name !== 'created' && f?.name !== 'updated');
-    currentList.length = 0;
-    currentList.push(...withoutAutodates, createdField, updatedField);
-  }
-
-  const patchBody: Record<string, any> = usesV23Fields
-    ? { fields: currentList }
-    : { schema: currentList };
-  let rulesUpdated = false;
-  (Object.keys(MORTGAGE_ACCESS_PB_RULES) as Array<keyof typeof MORTGAGE_ACCESS_PB_RULES>).forEach((rk) => {
-    if (String(col[rk] ?? '') !== String(MORTGAGE_ACCESS_PB_RULES[rk])) {
-      patchBody[rk] = MORTGAGE_ACCESS_PB_RULES[rk];
-      rulesUpdated = true;
-    }
-  });
-
-  if (addedFields.length === 0 && !rulesUpdated) {
-    return { ok: true, addedFields: [], rulesUpdated: false };
-  }
-
-  const patchRes = await pbRequest<any>(
-    `/api/collections/${encodeURIComponent(col.id || MORTGAGE_ACCESS_COLLECTION)}`,
-    { method: 'PATCH', token: suToken, body: patchBody }
-  );
-  if (!patchRes.ok) {
-    return {
-      ok: false,
-      addedFields: [],
-      rulesUpdated: false,
-      error: formatServerPbError(patchRes, 'Failed to update mortgage_access_requests schema.'),
-    };
-  }
-  return { ok: true, addedFields, rulesUpdated };
 }
 
 async function syncServerMortgageAccessRequestsFromPb(force = false): Promise<any[]> {
@@ -6861,7 +6918,10 @@ const FTB_PB_DEFAULT_INDEXES = [
   `CREATE INDEX idx_${FTB_PB_COLLECTION}_branch_id ON ${FTB_PB_COLLECTION} (branch_id)`,
 ];
 
-async function bootstrapFtbMortgagesCollection(suToken: string): Promise<{
+async function bootstrapFtbMortgagesCollection(
+  suToken: string,
+  options?: { timeoutMs?: number }
+): Promise<{
   ok: boolean;
   created?: boolean;
   addedFields: string[];
@@ -6869,163 +6929,177 @@ async function bootstrapFtbMortgagesCollection(suToken: string): Promise<{
   rulesUpdated: boolean;
   error?: string;
 }> {
-  const existingRes = await pbRequest<any>(`/api/collections/${FTB_PB_COLLECTION}`, {
-    method: 'GET',
-    token: suToken,
-  });
-
-  if (!existingRes.ok && existingRes.status === 404) {
-    const createRes = await pbRequest<any>('/api/collections', {
-      method: 'POST',
+  try {
+    const timeoutMs = options?.timeoutMs;
+    const existingRes = await pbRequest<any>(`/api/collections/${FTB_PB_COLLECTION}`, {
+      method: 'GET',
       token: suToken,
-      body: {
-        name: FTB_PB_COLLECTION,
-        type: 'base',
-        ...FTB_PB_DEFAULT_RULES,
-        fields: [
-          ...FTB_PB_BOOTSTRAP_FIELDS,
-          { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
-          { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true },
-        ],
-        indexes: FTB_PB_DEFAULT_INDEXES,
-      },
+      timeoutMs,
     });
-    if (!createRes.ok) {
+
+    if (!existingRes.ok && existingRes.status === 404) {
+      const createRes = await pbRequest<any>('/api/collections', {
+        method: 'POST',
+        token: suToken,
+        timeoutMs,
+        body: {
+          name: FTB_PB_COLLECTION,
+          type: 'base',
+          ...FTB_PB_DEFAULT_RULES,
+          fields: [
+            ...FTB_PB_BOOTSTRAP_FIELDS,
+            { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
+            { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true },
+          ],
+          indexes: FTB_PB_DEFAULT_INDEXES,
+        },
+      });
+      if (!createRes.ok) {
+        return {
+          ok: false,
+          addedFields: [],
+          updatedRequiredFields: [],
+          rulesUpdated: false,
+          error: formatServerPbError(createRes, 'Failed to create ftb_mortgages collection.'),
+        };
+      }
+      return {
+        ok: true,
+        created: true,
+        addedFields: FTB_PB_BOOTSTRAP_FIELDS.map((f) => f.name),
+        updatedRequiredFields: [],
+        rulesUpdated: true,
+      };
+    }
+
+    if (!existingRes.ok || !existingRes.data) {
       return {
         ok: false,
         addedFields: [],
         updatedRequiredFields: [],
         rulesUpdated: false,
-        error: formatServerPbError(createRes, 'Failed to create ftb_mortgages collection.'),
+        error: formatServerPbError(existingRes, 'Failed to inspect ftb_mortgages collection.'),
       };
     }
+
+    const col = existingRes.data;
+    const usesV23Fields = Array.isArray(col.fields);
+    const currentList: any[] = usesV23Fields
+      ? col.fields.map((f: any) => ({ ...f }))
+      : Array.isArray(col.schema)
+        ? col.schema.map((f: any) => ({ ...f }))
+        : [];
+    const byName = new Map<string, any>();
+    currentList.forEach((f: any) => {
+      const nm = String(f?.name || '').trim();
+      if (nm) byName.set(nm, f);
+    });
+
+    const addedFields: string[] = [];
+    const updatedRequiredFields: string[] = [];
+
+    for (const fieldDef of FTB_PB_BOOTSTRAP_FIELDS) {
+      const existingField = byName.get(fieldDef.name);
+      if (!existingField) {
+        const nextField = usesV23Fields
+          ? { ...fieldDef }
+          : {
+              name: fieldDef.name,
+              type: fieldDef.type,
+              required: Boolean(fieldDef.required),
+              options:
+                fieldDef.type === 'select'
+                  ? { maxSelect: fieldDef.maxSelect ?? 1, values: fieldDef.values ?? [] }
+                  : fieldDef.onlyInt
+                    ? { noDecimal: true }
+                    : {},
+            };
+        currentList.push(nextField);
+        byName.set(fieldDef.name, nextField);
+        addedFields.push(fieldDef.name);
+      } else if (fieldDef.required && !existingField.required) {
+        existingField.required = true;
+        updatedRequiredFields.push(fieldDef.name);
+      } else if (fieldDef.name === 'prn' && !fieldDef.required && existingField.required) {
+        existingField.required = false;
+        updatedRequiredFields.push(fieldDef.name);
+      }
+    }
+
+    if (usesV23Fields) {
+      if (!byName.has('created')) {
+        currentList.push({ name: 'created', type: 'autodate', onCreate: true, onUpdate: false });
+      }
+      if (!byName.has('updated')) {
+        currentList.push({ name: 'updated', type: 'autodate', onCreate: true, onUpdate: true });
+      }
+    }
+
+    const patchBody: Record<string, any> = usesV23Fields
+      ? { fields: currentList }
+      : { schema: currentList };
+    let rulesUpdated = false;
+    (Object.keys(FTB_PB_DEFAULT_RULES) as Array<keyof typeof FTB_PB_DEFAULT_RULES>).forEach((rk) => {
+      if (String(col[rk] ?? '') !== String(FTB_PB_DEFAULT_RULES[rk])) {
+        patchBody[rk] = FTB_PB_DEFAULT_RULES[rk];
+        rulesUpdated = true;
+      }
+    });
+
+    const existingIndexes: string[] = Array.isArray(col.indexes) ? [...col.indexes] : [];
+    let indexesUpdated = false;
+    for (const idxSql of FTB_PB_DEFAULT_INDEXES) {
+      const idxName = idxSql.match(/INDEX\s+(\S+)/i)?.[1] || '';
+      if (idxName && !existingIndexes.some((s) => s.includes(idxName))) {
+        existingIndexes.push(idxSql);
+        indexesUpdated = true;
+      }
+    }
+    if (indexesUpdated) {
+      patchBody.indexes = existingIndexes;
+    }
+
+    if (addedFields.length === 0 && updatedRequiredFields.length === 0 && !rulesUpdated && !indexesUpdated) {
+      return {
+        ok: true,
+        addedFields: [],
+        updatedRequiredFields: [],
+        rulesUpdated: false,
+      };
+    }
+
+    const patchRes = await pbRequest<any>(`/api/collections/${encodeURIComponent(col.id || FTB_PB_COLLECTION)}`, {
+      method: 'PATCH',
+      token: suToken,
+      body: patchBody,
+      timeoutMs,
+    });
+
+    if (!patchRes.ok) {
+      return {
+        ok: false,
+        addedFields: [],
+        updatedRequiredFields: [],
+        rulesUpdated: false,
+        error: formatServerPbError(patchRes, 'Failed to bootstrap ftb_mortgages schema.'),
+      };
+    }
+
     return {
       ok: true,
-      created: true,
-      addedFields: FTB_PB_BOOTSTRAP_FIELDS.map((f) => f.name),
-      updatedRequiredFields: [],
-      rulesUpdated: true,
+      addedFields,
+      updatedRequiredFields,
+      rulesUpdated,
     };
-  }
-
-  if (!existingRes.ok || !existingRes.data) {
+  } catch (err: any) {
     return {
       ok: false,
       addedFields: [],
       updatedRequiredFields: [],
       rulesUpdated: false,
-      error: formatServerPbError(existingRes, 'Failed to inspect ftb_mortgages collection.'),
+      error: err?.message || 'Failed to sync ftb_mortgages schema.',
     };
   }
-
-  const col = existingRes.data;
-  const usesV23Fields = Array.isArray(col.fields);
-  const currentList: any[] = usesV23Fields
-    ? col.fields.map((f: any) => ({ ...f }))
-    : Array.isArray(col.schema)
-      ? col.schema.map((f: any) => ({ ...f }))
-      : [];
-  const byName = new Map<string, any>();
-  currentList.forEach((f: any) => {
-    const nm = String(f?.name || '').trim();
-    if (nm) byName.set(nm, f);
-  });
-
-  const addedFields: string[] = [];
-  const updatedRequiredFields: string[] = [];
-
-  for (const fieldDef of FTB_PB_BOOTSTRAP_FIELDS) {
-    const existingField = byName.get(fieldDef.name);
-    if (!existingField) {
-      const nextField = usesV23Fields
-        ? { ...fieldDef }
-        : {
-            name: fieldDef.name,
-            type: fieldDef.type,
-            required: Boolean(fieldDef.required),
-            options:
-              fieldDef.type === 'select'
-                ? { maxSelect: fieldDef.maxSelect ?? 1, values: fieldDef.values ?? [] }
-                : fieldDef.onlyInt
-                  ? { noDecimal: true }
-                  : {},
-          };
-      currentList.push(nextField);
-      byName.set(fieldDef.name, nextField);
-      addedFields.push(fieldDef.name);
-    } else if (fieldDef.required && !existingField.required) {
-      existingField.required = true;
-      updatedRequiredFields.push(fieldDef.name);
-    } else if (fieldDef.name === 'prn' && !fieldDef.required && existingField.required) {
-      existingField.required = false;
-      updatedRequiredFields.push(fieldDef.name);
-    }
-  }
-
-  if (usesV23Fields) {
-    if (!byName.has('created')) {
-      currentList.push({ name: 'created', type: 'autodate', onCreate: true, onUpdate: false });
-    }
-    if (!byName.has('updated')) {
-      currentList.push({ name: 'updated', type: 'autodate', onCreate: true, onUpdate: true });
-    }
-  }
-
-  const patchBody: Record<string, any> = usesV23Fields
-    ? { fields: currentList }
-    : { schema: currentList };
-  let rulesUpdated = false;
-  (Object.keys(FTB_PB_DEFAULT_RULES) as Array<keyof typeof FTB_PB_DEFAULT_RULES>).forEach((rk) => {
-    if (String(col[rk] ?? '') !== String(FTB_PB_DEFAULT_RULES[rk])) {
-      patchBody[rk] = FTB_PB_DEFAULT_RULES[rk];
-      rulesUpdated = true;
-    }
-  });
-
-  const existingIndexes: string[] = Array.isArray(col.indexes) ? [...col.indexes] : [];
-  let indexesUpdated = false;
-  for (const idxSql of FTB_PB_DEFAULT_INDEXES) {
-    const idxName = idxSql.match(/INDEX\s+(\S+)/i)?.[1] || '';
-    if (idxName && !existingIndexes.some((s) => s.includes(idxName))) {
-      existingIndexes.push(idxSql);
-      indexesUpdated = true;
-    }
-  }
-  if (indexesUpdated) {
-    patchBody.indexes = existingIndexes;
-  }
-
-  if (addedFields.length === 0 && updatedRequiredFields.length === 0 && !rulesUpdated && !indexesUpdated) {
-    return {
-      ok: true,
-      addedFields: [],
-      updatedRequiredFields: [],
-      rulesUpdated: false,
-    };
-  }
-
-  const patchRes = await pbRequest<any>(`/api/collections/${encodeURIComponent(col.id || FTB_PB_COLLECTION)}`, {
-    method: 'PATCH',
-    token: suToken,
-    body: patchBody,
-  });
-
-  if (!patchRes.ok) {
-    return {
-      ok: false,
-      addedFields: [],
-      updatedRequiredFields: [],
-      rulesUpdated: false,
-      error: formatServerPbError(patchRes, 'Failed to bootstrap ftb_mortgages schema.'),
-    };
-  }
-
-  return {
-    ok: true,
-    addedFields,
-    updatedRequiredFields,
-    rulesUpdated,
-  };
 }
 
 function formatServerFtbPbError(
@@ -8713,7 +8787,10 @@ const OPB_PB_DEFAULT_INDEXES = [
   `CREATE INDEX idx_${OPB_PB_COLLECTION}_branch_id ON ${OPB_PB_COLLECTION} (branch_id)`,
 ];
 
-async function bootstrapOpbMortgagesCollection(suToken: string): Promise<{
+async function bootstrapOpbMortgagesCollection(
+  suToken: string,
+  options?: { timeoutMs?: number }
+): Promise<{
   ok: boolean;
   created?: boolean;
   addedFields: string[];
@@ -8721,162 +8798,176 @@ async function bootstrapOpbMortgagesCollection(suToken: string): Promise<{
   rulesUpdated: boolean;
   error?: string;
 }> {
-  const existingRes = await pbRequest<any>(`/api/collections/${OPB_PB_COLLECTION}`, {
-    method: 'GET',
-    token: suToken,
-  });
-
-  if (!existingRes.ok && existingRes.status === 404) {
-    const createRes = await pbRequest<any>('/api/collections', {
-      method: 'POST',
+  try {
+    const timeoutMs = options?.timeoutMs;
+    const existingRes = await pbRequest<any>(`/api/collections/${OPB_PB_COLLECTION}`, {
+      method: 'GET',
       token: suToken,
-      body: {
-        name: OPB_PB_COLLECTION,
-        type: 'base',
-        ...OPB_PB_DEFAULT_RULES,
-        fields: [
-          ...OPB_PB_BOOTSTRAP_FIELDS,
-          { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
-          { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true },
-        ],
-        indexes: OPB_PB_DEFAULT_INDEXES,
-      },
+      timeoutMs,
     });
-    if (!createRes.ok) {
+
+    if (!existingRes.ok && existingRes.status === 404) {
+      const createRes = await pbRequest<any>('/api/collections', {
+        method: 'POST',
+        token: suToken,
+        timeoutMs,
+        body: {
+          name: OPB_PB_COLLECTION,
+          type: 'base',
+          ...OPB_PB_DEFAULT_RULES,
+          fields: [
+            ...OPB_PB_BOOTSTRAP_FIELDS,
+            { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
+            { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true },
+          ],
+          indexes: OPB_PB_DEFAULT_INDEXES,
+        },
+      });
+      if (!createRes.ok) {
+        return {
+          ok: false,
+          addedFields: [],
+          updatedRequiredFields: [],
+          rulesUpdated: false,
+          error: formatServerPbError(createRes, 'Failed to create opb_mortgages collection.'),
+        };
+      }
+      return {
+        ok: true,
+        created: true,
+        addedFields: OPB_PB_BOOTSTRAP_FIELDS.map((f) => f.name),
+        updatedRequiredFields: [],
+        rulesUpdated: true,
+      };
+    }
+
+    if (!existingRes.ok || !existingRes.data) {
       return {
         ok: false,
         addedFields: [],
         updatedRequiredFields: [],
         rulesUpdated: false,
-        error: formatServerPbError(createRes, 'Failed to create opb_mortgages collection.'),
+        error: formatServerPbError(existingRes, 'Failed to inspect opb_mortgages collection.'),
       };
     }
+
+    const col = existingRes.data;
+    const usesV23Fields = Array.isArray(col.fields);
+    const currentList: any[] = usesV23Fields
+      ? col.fields.map((f: any) => ({ ...f }))
+      : Array.isArray(col.schema)
+        ? col.schema.map((f: any) => ({ ...f }))
+        : [];
+    const byName = new Map<string, any>();
+    currentList.forEach((f: any) => {
+      const nm = String(f?.name || '').trim();
+      if (nm) byName.set(nm, f);
+    });
+
+    const addedFields: string[] = [];
+    const updatedRequiredFields: string[] = [];
+
+    for (const fieldDef of OPB_PB_BOOTSTRAP_FIELDS) {
+      const existingField = byName.get(fieldDef.name);
+      if (!existingField) {
+        const nextField = usesV23Fields
+          ? { ...fieldDef }
+          : {
+              name: fieldDef.name,
+              type: fieldDef.type,
+              required: Boolean(fieldDef.required),
+              options:
+                fieldDef.type === 'select'
+                  ? { maxSelect: fieldDef.maxSelect ?? 1, values: fieldDef.values ?? [] }
+                  : fieldDef.onlyInt
+                    ? { noDecimal: true }
+                    : {},
+            };
+        currentList.push(nextField);
+        byName.set(fieldDef.name, nextField);
+        addedFields.push(fieldDef.name);
+      } else if (fieldDef.required && !existingField.required) {
+        existingField.required = true;
+        updatedRequiredFields.push(fieldDef.name);
+      } else if (fieldDef.name === 'prn' && !fieldDef.required && existingField.required) {
+        existingField.required = false;
+        updatedRequiredFields.push(fieldDef.name);
+      }
+    }
+
+    if (usesV23Fields) {
+      const createdField = byName.get('created') || { name: 'created', type: 'autodate', onCreate: true, onUpdate: false };
+      const updatedField = byName.get('updated') || { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true };
+      const withoutAutodates = currentList.filter((f: any) => f?.name !== 'created' && f?.name !== 'updated');
+      currentList.length = 0;
+      currentList.push(...withoutAutodates, createdField, updatedField);
+    }
+
+    const patchBody: Record<string, any> = usesV23Fields
+      ? { fields: currentList }
+      : { schema: currentList };
+    let rulesUpdated = false;
+    (Object.keys(OPB_PB_DEFAULT_RULES) as Array<keyof typeof OPB_PB_DEFAULT_RULES>).forEach((rk) => {
+      if (String(col[rk] ?? '') !== String(OPB_PB_DEFAULT_RULES[rk])) {
+        patchBody[rk] = OPB_PB_DEFAULT_RULES[rk];
+        rulesUpdated = true;
+      }
+    });
+
+    const existingIndexes: string[] = Array.isArray(col.indexes) ? [...col.indexes] : [];
+    let indexesUpdated = false;
+    for (const idxSql of OPB_PB_DEFAULT_INDEXES) {
+      const idxName = idxSql.match(/INDEX\s+(\S+)/i)?.[1] || '';
+      if (idxName && !existingIndexes.some((s) => s.includes(idxName))) {
+        existingIndexes.push(idxSql);
+        indexesUpdated = true;
+      }
+    }
+    if (indexesUpdated) {
+      patchBody.indexes = existingIndexes;
+    }
+
+    if (addedFields.length === 0 && updatedRequiredFields.length === 0 && !rulesUpdated && !indexesUpdated) {
+      return {
+        ok: true,
+        addedFields: [],
+        updatedRequiredFields: [],
+        rulesUpdated: false,
+      };
+    }
+
+    const patchRes = await pbRequest<any>(`/api/collections/${encodeURIComponent(col.id || OPB_PB_COLLECTION)}`, {
+      method: 'PATCH',
+      token: suToken,
+      body: patchBody,
+      timeoutMs,
+    });
+
+    if (!patchRes.ok) {
+      return {
+        ok: false,
+        addedFields: [],
+        updatedRequiredFields: [],
+        rulesUpdated: false,
+        error: formatServerPbError(patchRes, 'Failed to bootstrap opb_mortgages schema.'),
+      };
+    }
+
     return {
       ok: true,
-      created: true,
-      addedFields: OPB_PB_BOOTSTRAP_FIELDS.map((f) => f.name),
-      updatedRequiredFields: [],
-      rulesUpdated: true,
+      addedFields,
+      updatedRequiredFields,
+      rulesUpdated,
     };
-  }
-
-  if (!existingRes.ok || !existingRes.data) {
+  } catch (err: any) {
     return {
       ok: false,
       addedFields: [],
       updatedRequiredFields: [],
       rulesUpdated: false,
-      error: formatServerPbError(existingRes, 'Failed to inspect opb_mortgages collection.'),
+      error: err?.message || 'Failed to sync opb_mortgages schema.',
     };
   }
-
-  const col = existingRes.data;
-  const usesV23Fields = Array.isArray(col.fields);
-  const currentList: any[] = usesV23Fields
-    ? col.fields.map((f: any) => ({ ...f }))
-    : Array.isArray(col.schema)
-      ? col.schema.map((f: any) => ({ ...f }))
-      : [];
-  const byName = new Map<string, any>();
-  currentList.forEach((f: any) => {
-    const nm = String(f?.name || '').trim();
-    if (nm) byName.set(nm, f);
-  });
-
-  const addedFields: string[] = [];
-  const updatedRequiredFields: string[] = [];
-
-  for (const fieldDef of OPB_PB_BOOTSTRAP_FIELDS) {
-    const existingField = byName.get(fieldDef.name);
-    if (!existingField) {
-      const nextField = usesV23Fields
-        ? { ...fieldDef }
-        : {
-            name: fieldDef.name,
-            type: fieldDef.type,
-            required: Boolean(fieldDef.required),
-            options:
-              fieldDef.type === 'select'
-                ? { maxSelect: fieldDef.maxSelect ?? 1, values: fieldDef.values ?? [] }
-                : fieldDef.onlyInt
-                  ? { noDecimal: true }
-                  : {},
-          };
-      currentList.push(nextField);
-      byName.set(fieldDef.name, nextField);
-      addedFields.push(fieldDef.name);
-    } else if (fieldDef.required && !existingField.required) {
-      existingField.required = true;
-      updatedRequiredFields.push(fieldDef.name);
-    } else if (fieldDef.name === 'prn' && !fieldDef.required && existingField.required) {
-      existingField.required = false;
-      updatedRequiredFields.push(fieldDef.name);
-    }
-  }
-
-  if (usesV23Fields) {
-    const createdField = byName.get('created') || { name: 'created', type: 'autodate', onCreate: true, onUpdate: false };
-    const updatedField = byName.get('updated') || { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true };
-    const withoutAutodates = currentList.filter((f: any) => f?.name !== 'created' && f?.name !== 'updated');
-    currentList.length = 0;
-    currentList.push(...withoutAutodates, createdField, updatedField);
-  }
-
-  const patchBody: Record<string, any> = usesV23Fields
-    ? { fields: currentList }
-    : { schema: currentList };
-  let rulesUpdated = false;
-  (Object.keys(OPB_PB_DEFAULT_RULES) as Array<keyof typeof OPB_PB_DEFAULT_RULES>).forEach((rk) => {
-    if (String(col[rk] ?? '') !== String(OPB_PB_DEFAULT_RULES[rk])) {
-      patchBody[rk] = OPB_PB_DEFAULT_RULES[rk];
-      rulesUpdated = true;
-    }
-  });
-
-  const existingIndexes: string[] = Array.isArray(col.indexes) ? [...col.indexes] : [];
-  let indexesUpdated = false;
-  for (const idxSql of OPB_PB_DEFAULT_INDEXES) {
-    const idxName = idxSql.match(/INDEX\s+(\S+)/i)?.[1] || '';
-    if (idxName && !existingIndexes.some((s) => s.includes(idxName))) {
-      existingIndexes.push(idxSql);
-      indexesUpdated = true;
-    }
-  }
-  if (indexesUpdated) {
-    patchBody.indexes = existingIndexes;
-  }
-
-  if (addedFields.length === 0 && updatedRequiredFields.length === 0 && !rulesUpdated && !indexesUpdated) {
-    return {
-      ok: true,
-      addedFields: [],
-      updatedRequiredFields: [],
-      rulesUpdated: false,
-    };
-  }
-
-  const patchRes = await pbRequest<any>(`/api/collections/${encodeURIComponent(col.id || OPB_PB_COLLECTION)}`, {
-    method: 'PATCH',
-    token: suToken,
-    body: patchBody,
-  });
-
-  if (!patchRes.ok) {
-    return {
-      ok: false,
-      addedFields: [],
-      updatedRequiredFields: [],
-      rulesUpdated: false,
-      error: formatServerPbError(patchRes, 'Failed to bootstrap opb_mortgages schema.'),
-    };
-  }
-
-  return {
-    ok: true,
-    addedFields,
-    updatedRequiredFields,
-    rulesUpdated,
-  };
 }
 
 function formatServerOpbPbError(
@@ -18807,12 +18898,52 @@ app.use('/api', (_req: Request, res: Response) => {
   res.status(404).json({ success: false, error: 'API endpoint not found.' });
 });
 
+// Non-blocking, fail-soft background PocketBase schema sync (never blocks or crashes HTTP startup)
+async function runStartupPocketBaseSync(): Promise<void> {
+  const STARTUP_PB_TIMEOUT_MS = 5000;
+  try {
+    const suToken = await getPbSuperuserToken({ timeoutMs: STARTUP_PB_TIMEOUT_MS });
+    if (!suToken) return;
+
+    await Promise.allSettled([
+      syncFirmBranchesToPocketBase({ token: suToken, onlyIfMissing: true }),
+      bootstrapFtbMortgagesCollection(suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
+      bootstrapOpbMortgagesCollection(suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
+      bootstrapMortgageAccessRequestsCollection(suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
+    ]);
+
+    const bootstrapTempPassword = String(
+      process.env.BARBARA_TEMP_PASSWORD || process.env.FINANCE_ADMIN_TEMP_PASSWORD || ''
+    ).trim();
+    if (bootstrapTempPassword.length >= 8) {
+      await ensureFinanceAdminUserProvisioned({
+        temporaryPassword: bootstrapTempPassword,
+        mustChangePassword: true,
+        token: suToken,
+        onlyIfMissing: true,
+      }).catch(() => null);
+    }
+  } catch (err: any) {
+    console.warn(
+      '[MK Central Core] Background PocketBase startup sync skipped:',
+      err?.message || err
+    );
+  }
+}
+
 // Dev vs Prod Vite Integration
 async function start() {
   app.use(express.static(path.resolve(__dirname, 'public')));
-  if (process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(__dirname, 'dist'))) {
+  const distDir = path.resolve(__dirname, 'dist');
+  const shouldServeBuiltDist =
+    fs.existsSync(distDir) &&
+    (process.env.NODE_ENV === 'production' ||
+      Boolean(process.env.K_SERVICE) ||
+      process.env.NODE_ENV !== 'development');
+
+  if (shouldServeBuiltDist) {
     app.use(
-      express.static(path.resolve(__dirname, 'dist'), {
+      express.static(distDir, {
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('index.html')) {
             res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -18836,7 +18967,7 @@ async function start() {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');
-      res.sendFile(path.resolve(__dirname, 'dist/index.html'));
+      res.sendFile(path.resolve(distDir, 'index.html'));
     });
   } else {
     // Mount Vite middleware in development
@@ -18886,34 +19017,13 @@ async function start() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[MK Central Core] Server running on http://0.0.0.0:${PORT}`);
-    void getPbSuperuserToken()
-      .then((suToken) => {
-        if (!suToken) return null;
-        return Promise.all([
-          syncFirmBranchesToPocketBase({ token: suToken, onlyIfMissing: true }),
-          bootstrapFtbMortgagesCollection(suToken),
-          bootstrapOpbMortgagesCollection(suToken),
-          bootstrapMortgageAccessRequestsCollection(suToken),
-        ]);
-      })
-      .catch(() => null);
-    const bootstrapTempPassword = String(
-      process.env.BARBARA_TEMP_PASSWORD || process.env.FINANCE_ADMIN_TEMP_PASSWORD || ''
-    ).trim();
-    if (bootstrapTempPassword.length >= 8) {
-      void getPbSuperuserToken().then((suToken) => {
-        if (!suToken) return;
-        return ensureFinanceAdminUserProvisioned({
-          temporaryPassword: bootstrapTempPassword,
-          mustChangePassword: true,
-          token: suToken,
-          onlyIfMissing: true,
-        });
-      }).catch(() => null);
-    }
+    setImmediate(() => {
+      void runStartupPocketBaseSync();
+    });
   });
 }
 
 start().catch((err) => {
   console.error('Fatal server boot failure:', err);
+  process.exit(1);
 });
