@@ -476,11 +476,10 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
       );
       if (duplicateMatch) {
         const dupMsg = formatMortgageDuplicateMessage(duplicateMatch, 'Opportunity Bank (OPB)');
-        setFieldErrors(
-          duplicateMatch.matchType === 'prn'
-            ? { prn: 'This PRN already exists in Opportunity Bank.' }
-            : { borrower_name: 'A matching record for this borrower and date already exists.' }
-        );
+        setFieldErrors({
+          borrower_name: 'An Opportunity Bank record with the same Client, Property Description, and PRN already exists.',
+          prn: 'Matching Client, Property Description, and PRN already exist in Opportunity Bank.',
+        });
         setErrorMessage(dupMsg);
         showCleanMessage(dupMsg, 'warning');
         return;
@@ -497,11 +496,10 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
 
       if (!res.success) {
         if (res.isDuplicate && res.duplicateMatch) {
-          setFieldErrors(
-            res.duplicateMatch.matchType === 'prn'
-              ? { prn: 'This PRN already exists in Opportunity Bank.' }
-              : { borrower_name: 'A matching record for this borrower and date already exists.' }
-          );
+          setFieldErrors({
+            borrower_name: 'An Opportunity Bank record with the same Client, Property Description, and PRN already exists.',
+            prn: 'Matching Client, Property Description, and PRN already exist in Opportunity Bank.',
+          });
         }
         setErrorMessage(res.error || 'Failed to save Opportunity Bank mortgage record.');
         return;

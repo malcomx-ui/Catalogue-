@@ -440,11 +440,10 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
       );
       if (duplicateMatch) {
         const dupMsg = formatMortgageDuplicateMessage(duplicateMatch, 'Finance Trust Bank (FTB)');
-        setFieldErrors(
-          duplicateMatch.matchType === 'prn'
-            ? { prn: 'This PRN already exists in Finance Trust Bank.' }
-            : { borrower_name: 'A matching record for this borrower and date already exists.' }
-        );
+        setFieldErrors({
+          borrower_name: 'A Finance Trust Bank record with the same Client, Property Description, and PRN already exists.',
+          prn: 'Matching Client, Property Description, and PRN already exist in Finance Trust Bank.',
+        });
         setErrorMessage(dupMsg);
         showCleanMessage(dupMsg, 'warning');
         return;
@@ -461,11 +460,10 @@ export const FtbMortgageFormModal: React.FC<FtbMortgageFormModalProps> = ({
 
       if (!res.success) {
         if (res.isDuplicate && res.duplicateMatch) {
-          setFieldErrors(
-            res.duplicateMatch.matchType === 'prn'
-              ? { prn: 'This PRN already exists in Finance Trust Bank.' }
-              : { borrower_name: 'A matching record for this borrower and date already exists.' }
-          );
+          setFieldErrors({
+            borrower_name: 'A Finance Trust Bank record with the same Client, Property Description, and PRN already exists.',
+            prn: 'Matching Client, Property Description, and PRN already exist in Finance Trust Bank.',
+          });
         }
         setErrorMessage(res.error || 'Failed to save Finance Trust mortgage record.');
         return;

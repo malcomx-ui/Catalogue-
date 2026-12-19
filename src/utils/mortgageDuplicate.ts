@@ -8,10 +8,7 @@ import {
   extractRecordPrnStatus,
 } from './mortgagePeriod';
 
-export type MortgageDuplicateMatchType =
-  | 'prn'
-  | 'borrower_date_loan'
-  | 'borrower_date_property';
+export type MortgageDuplicateMatchType = 'borrower_property_prn';
 
 export type MortgageDuplicateSource = 'register' | 'upload';
 
@@ -178,8 +175,6 @@ const buildIndexedEntry = (
   const rawPrn =
     record?.prn ??
     record?.PRN ??
-    record?.mortgage_no ??
-    record?.rim_no ??
     record?.metadata?.prn ??
     '';
   const borrowerRaw =
@@ -189,7 +184,10 @@ const buildIndexedEntry = (
     record?.metadata?.client_name ??
     '';
   const propertyRaw =
-    record?.property_description ?? record?.metadata?.property_description ?? '';
+    record?.property_description ??
+    record?.description ??
+    record?.metadata?.property_description ??
+    '';
 
   return {
     record,
@@ -206,9 +204,8 @@ const buildIndexedEntry = (
 };
 
 const formatReasonForMatch = (
-  matchType: MortgageDuplicateMatchType,
   entry: IndexedDuplicateEntry,
-  matchedPrn?: string
+  matchedPrn: string
 ): { shortLabel: string; reason: string } => {
   const rowRef = entry.rowNumber
     ? entry.sheetName
@@ -225,37 +222,17 @@ const formatReasonForMatch = (
   const borrowerDisplay = String(
     entry.record?.borrower_name ?? entry.record?.client_name ?? 'Unknown borrower'
   ).trim();
-  const dateDisplay = entry.dateKey || 'same date';
-  const loanDisplay =
-    entry.loanAmount > 0 ? `UGX ${entry.loanAmount.toLocaleString()}` : '';
-
-  if (matchType === 'prn') {
-    const prnDisplay = String(entry.record?.prn || matchedPrn || '').trim();
-    return {
-      shortLabel:
-        entry.source === 'register'
-          ? `Duplicate PRN in register`
-          : `Duplicate PRN in file${rowRef ? ` (${rowRef})` : ''}`,
-      reason: `PRN "${prnDisplay || matchedPrn}" already exists in ${sourceLabel} (${borrowerDisplay}${entry.dateKey ? `, ${entry.dateKey}` : ''}).`,
-    };
-  }
-
-  if (matchType === 'borrower_date_loan') {
-    return {
-      shortLabel:
-        entry.source === 'register'
-          ? `Duplicate record in register`
-          : `Duplicate in file${rowRef ? ` (${rowRef})` : ''}`,
-      reason: `Borrower "${borrowerDisplay}" with instruction date ${dateDisplay} and loan amount ${loanDisplay} already exists in ${sourceLabel}.`,
-    };
-  }
+  const propertyDisplay = String(
+    entry.record?.property_description ?? entry.record?.description ?? ''
+  ).trim();
+  const prnDisplay = String(entry.record?.prn || matchedPrn || '').trim();
 
   return {
     shortLabel:
       entry.source === 'register'
-        ? `Duplicate record in register`
+        ? 'Duplicate record in register'
         : `Duplicate in file${rowRef ? ` (${rowRef})` : ''}`,
-    reason: `Borrower "${borrowerDisplay}" with instruction date ${dateDisplay} and matching property description already exists in ${sourceLabel}.`,
+    reason: `Matching Client "${borrowerDisplay}", Property "${propertyDisplay}", and PRN "${prnDisplay || matchedPrn}" already exist in ${sourceLabel}.`,
   };
 };
 
@@ -270,12 +247,17 @@ export interface MortgageDuplicateIndex {
   ) => MortgageDuplicateMatch | null;
 }
 
+/**
+ * Strict 3-field duplicate index for FTB and OPB mortgage records.
+ * Two records are treated as duplicates ONLY when ALL THREE match:
+ *   1. normalized borrower_name (non-empty)
+ *   2. normalized property_description (non-empty)
+ *   3. normalized prn token (non-empty and excluding placeholders like "-", "n/a", "na", "nil", "none", "null", "paid", "unpaid")
+ */
 export function createMortgageDuplicateIndex(
   existingRecords: Array<Record<string, any>> = []
 ): MortgageDuplicateIndex {
-  const byPrn = new Map<string, IndexedDuplicateEntry[]>();
-  const byBorrowerDateLoan = new Map<string, IndexedDuplicateEntry[]>();
-  const byBorrowerDateProperty = new Map<string, IndexedDuplicateEntry[]>();
+  const byBorrowerPropertyPrn = new Map<string, IndexedDuplicateEntry[]>();
 
   const pushToMap = (
     map: Map<string, IndexedDuplicateEntry[]>,
@@ -302,25 +284,13 @@ export function createMortgageDuplicateIndex(
       options?.sheetName
     );
 
-    for (const token of entry.prnTokens) {
-      pushToMap(byPrn, token, entry);
+    if (!entry.borrowerKey || !entry.propertyKey || entry.prnTokens.length === 0) {
+      return;
     }
 
-    if (entry.borrowerKey && entry.dateKey) {
-      if (entry.loanAmount > 0) {
-        pushToMap(
-          byBorrowerDateLoan,
-          `${entry.borrowerKey}||${entry.dateKey}||${entry.loanAmount}`,
-          entry
-        );
-      }
-      if (entry.propertyKey) {
-        pushToMap(
-          byBorrowerDateProperty,
-          `${entry.borrowerKey}||${entry.dateKey}||${entry.propertyKey}`,
-          entry
-        );
-      }
+    for (const token of entry.prnTokens) {
+      const compositeKey = `${entry.borrowerKey}||${entry.propertyKey}||${token}`;
+      pushToMap(byBorrowerPropertyPrn, compositeKey, entry);
     }
   };
 
@@ -336,20 +306,25 @@ export function createMortgageDuplicateIndex(
     const exclude = String(excludeId ?? '').trim();
     const probe = buildIndexedEntry(candidate, 'upload');
 
+    // Strict 3-field requirement: all three must be non-empty (and PRN must not be a placeholder)
+    if (!probe.borrowerKey || !probe.propertyKey || probe.prnTokens.length === 0) {
+      return null;
+    }
+
     const isDifferentRecord = (entry: IndexedDuplicateEntry): boolean => {
       if (!exclude) return true;
       return !entry.id || entry.id !== exclude;
     };
 
-    // 1. Primary check: exact normalized PRN token match (when non-empty)
     for (const token of probe.prnTokens) {
-      const bucket = byPrn.get(token);
+      const compositeKey = `${probe.borrowerKey}||${probe.propertyKey}||${token}`;
+      const bucket = byBorrowerPropertyPrn.get(compositeKey);
       if (!bucket) continue;
       const hit = bucket.find(isDifferentRecord);
       if (hit) {
-        const { shortLabel, reason } = formatReasonForMatch('prn', hit, token);
+        const { shortLabel, reason } = formatReasonForMatch(hit, token);
         return {
-          matchType: 'prn',
+          matchType: 'borrower_property_prn',
           source: hit.source,
           matchedRecord: hit.record,
           matchedPrn: token,
@@ -358,57 +333,6 @@ export function createMortgageDuplicateIndex(
           shortLabel,
           reason,
         };
-      }
-    }
-
-    // 2. Secondary composite checks: borrower_name + date_of_instruction + loan_amount OR property_description.
-    // If both records carry non-empty PRNs and none matched above, they are distinct PRN filings (e.g. slash-split PRNs).
-    const hasDistinctNonEmptyPrns = (entry: IndexedDuplicateEntry): boolean =>
-      probe.prnTokens.length > 0 && entry.prnTokens.length > 0;
-
-    if (probe.borrowerKey && probe.dateKey) {
-      if (probe.loanAmount > 0) {
-        const loanKey = `${probe.borrowerKey}||${probe.dateKey}||${probe.loanAmount}`;
-        const bucket = byBorrowerDateLoan.get(loanKey);
-        if (bucket) {
-          const hit = bucket.find(
-            (entry) => isDifferentRecord(entry) && !hasDistinctNonEmptyPrns(entry)
-          );
-          if (hit) {
-            const { shortLabel, reason } = formatReasonForMatch('borrower_date_loan', hit);
-            return {
-              matchType: 'borrower_date_loan',
-              source: hit.source,
-              matchedRecord: hit.record,
-              matchedRowNumber: hit.rowNumber,
-              matchedSheetName: hit.sheetName,
-              shortLabel,
-              reason,
-            };
-          }
-        }
-      }
-
-      if (probe.propertyKey) {
-        const propKey = `${probe.borrowerKey}||${probe.dateKey}||${probe.propertyKey}`;
-        const bucket = byBorrowerDateProperty.get(propKey);
-        if (bucket) {
-          const hit = bucket.find(
-            (entry) => isDifferentRecord(entry) && !hasDistinctNonEmptyPrns(entry)
-          );
-          if (hit) {
-            const { shortLabel, reason } = formatReasonForMatch('borrower_date_property', hit);
-            return {
-              matchType: 'borrower_date_property',
-              source: hit.source,
-              matchedRecord: hit.record,
-              matchedRowNumber: hit.rowNumber,
-              matchedSheetName: hit.sheetName,
-              shortLabel,
-              reason,
-            };
-          }
-        }
       }
     }
 
@@ -434,17 +358,12 @@ export function formatMortgageDuplicateMessage(
   const borrower = String(
     match.matchedRecord?.borrower_name ?? match.matchedRecord?.client_name ?? 'Unknown borrower'
   ).trim();
-  const dateKey = normalizeInstructionDateKey(match.matchedRecord);
-  const loanAmt = normalizeLoanAmountKey(match.matchedRecord);
+  const property = String(
+    match.matchedRecord?.property_description ?? match.matchedRecord?.description ?? ''
+  ).trim();
   const prnVal = String(match.matchedRecord?.prn ?? match.matchedPrn ?? '').trim();
 
-  if (match.matchType === 'prn') {
-    return `Duplicate Entry Blocked: PRN "${prnVal}" already exists in ${bankLabel} (Borrower: ${borrower}${dateKey ? `, Instruction Date: ${dateKey}` : ''}).`;
-  }
-  if (match.matchType === 'borrower_date_loan') {
-    return `Duplicate Entry Blocked: A ${bankLabel} record for "${borrower}" on ${dateKey} with Loan Amount UGX ${loanAmt.toLocaleString()} already exists.`;
-  }
-  return `Duplicate Entry Blocked: A ${bankLabel} record for "${borrower}" on ${dateKey} with the same property description already exists.`;
+  return `Duplicate Entry Blocked: A ${bankLabel} record with the same Client ("${borrower}"), Property Description ("${property}"), and PRN ("${prnVal}") already exists.`;
 }
 
 export interface MortgageMissingFieldMergeResult {
