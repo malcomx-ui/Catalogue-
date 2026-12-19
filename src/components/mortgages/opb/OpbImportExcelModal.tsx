@@ -25,6 +25,7 @@ import {
 } from '../../../services/opbMortgageService';
 import {
   createMortgageDuplicateIndex,
+  isPaymentStatusValue,
   isPlaceholderPrn,
   mergeMissingMortgageFields,
   MortgageDuplicateMatch,
@@ -229,6 +230,8 @@ function extractOpbRecordsFromSheets(
     }
 
     const headers = (rows[headerRowIndex] || []).map((h) => normalizeHeader(h));
+    const stripHeaderPrefix = (h: string): string => h.replace(/^\d+[\.\)\-\s]+/, '').trim();
+    const strippedHeaders = headers.map(stripHeaderPrefix);
     const exactPrnHeaders = [
       'prn',
       'prn no',
@@ -247,11 +250,33 @@ function extractOpbRecordsFromSheets(
       'ref no',
       'reference no',
     ].map((c) => normalizeHeader(c));
-    const isExcludedPrnHeader = (h: string): boolean =>
-      !h || h.includes('status') || h.includes('date') || h.includes('amount');
+    const isExcludedPrnHeader = (h: string): boolean => {
+      if (!h) return true;
+      if (
+        h.includes('status') ||
+        h.includes('paid') ||
+        h.includes('unpaid') ||
+        h.includes('date') ||
+        h.includes('amount') ||
+        h.includes('remark') ||
+        h.includes('comment') ||
+        h.includes('note') ||
+        h.includes('fee') ||
+        h.includes('total') ||
+        h.includes('vat')
+      ) {
+        return true;
+      }
+      if (h.includes('payment') && !h.includes('payment ref') && !h.includes('payment reference')) {
+        return true;
+      }
+      return false;
+    };
     let prnColIdx = -1;
     for (const candidate of exactPrnHeaders) {
-      const idx = headers.indexOf(candidate);
+      const idx = headers.findIndex(
+        (h, colIdx) => h === candidate || strippedHeaders[colIdx] === candidate
+      );
       if (idx !== -1) {
         prnColIdx = idx;
         break;
@@ -259,11 +284,91 @@ function extractOpbRecordsFromSheets(
     }
     if (prnColIdx === -1) {
       for (const kw of ['prn', 'payment ref', 'mortgage no', 'rim']) {
-        const idx = headers.findIndex((h) => !isExcludedPrnHeader(h) && h.includes(kw));
+        const idx = headers.findIndex(
+          (h, colIdx) =>
+            !isExcludedPrnHeader(h) &&
+            (h.includes(kw) || strippedHeaders[colIdx].includes(kw))
+        );
         if (idx !== -1) {
           prnColIdx = idx;
           break;
         }
+      }
+    }
+
+    const exactPaymentStatusHeaders = [
+      'status of payment',
+      'status_of_payment',
+      'payment status',
+      'payment_status',
+      'paid/unpaid',
+      'paid / unpaid',
+      'status',
+    ].map((c) => normalizeHeader(c));
+    let statusOfPaymentColIdx = -1;
+    for (const candidate of exactPaymentStatusHeaders) {
+      const idx = headers.findIndex(
+        (h, colIdx) =>
+          !h.includes('prn') &&
+          (h === candidate || strippedHeaders[colIdx] === candidate)
+      );
+      if (idx !== -1) {
+        statusOfPaymentColIdx = idx;
+        break;
+      }
+    }
+    if (statusOfPaymentColIdx === -1) {
+      statusOfPaymentColIdx = headers.findIndex(
+        (h, colIdx) =>
+          h &&
+          !h.includes('prn') &&
+          !h.includes('date') &&
+          !h.includes('amount') &&
+          (h.includes('status of payment') ||
+            h.includes('payment status') ||
+            h.includes('paid/unpaid') ||
+            h.includes('paid / unpaid') ||
+            strippedHeaders[colIdx] === 'payment')
+      );
+    }
+
+    // Detect if the matched PRN column actually holds shifted Paid/Unpaid values across data rows
+    let shiftedPaymentStatusColIdx = -1;
+    if (prnColIdx !== -1) {
+      let paymentStatusHits = 0;
+      let realPrnHits = 0;
+      for (let rIdx = headerRowIndex + 1; rIdx < rows.length; rIdx += 1) {
+        const cellVal = rows[rIdx]?.[prnColIdx];
+        if (cellVal === undefined || cellVal === null || String(cellVal).trim() === '') continue;
+        if (isPaymentStatusValue(cellVal)) {
+          paymentStatusHits += 1;
+        } else if (!isPlaceholderPrn(cellVal)) {
+          realPrnHits += 1;
+        }
+      }
+      if (paymentStatusHits > 0 && realPrnHits === 0) {
+        shiftedPaymentStatusColIdx = prnColIdx;
+        let reassignedIdx = -1;
+        for (const neighborIdx of [prnColIdx - 1, prnColIdx + 1]) {
+          if (neighborIdx < 0 || neighborIdx >= headers.length) continue;
+          if (headers[neighborIdx]) continue; // only inspect unnamed/merged adjacent columns
+          let neighborPrnHits = 0;
+          let neighborPayStatusHits = 0;
+          for (let rIdx = headerRowIndex + 1; rIdx < rows.length; rIdx += 1) {
+            const cellVal = rows[rIdx]?.[neighborIdx];
+            if (cellVal === undefined || cellVal === null || String(cellVal).trim() === '') continue;
+            if (isPaymentStatusValue(cellVal)) {
+              neighborPayStatusHits += 1;
+            } else if (!isPlaceholderPrn(cellVal)) {
+              neighborPrnHits += 1;
+            }
+          }
+          if (neighborPrnHits > 0 && neighborPayStatusHits === 0) {
+            reassignedIdx = neighborIdx;
+            break;
+          }
+        }
+        prnColIdx = reassignedIdx;
       }
     }
 
@@ -317,6 +422,9 @@ function extractOpbRecordsFromSheets(
       }
 
       const rawPrnCell = prnColIdx !== -1 ? row[prnColIdx] : null;
+      const rescuedStatusFromPrnCell = isPaymentStatusValue(rawPrnCell)
+        ? String(rawPrnCell).trim()
+        : null;
       const rawPrn =
         rawPrnCell !== undefined && rawPrnCell !== null && !isPlaceholderPrn(rawPrnCell)
           ? rawPrnCell
@@ -530,14 +638,36 @@ function extractOpbRecordsFromSheets(
       );
       const comments = rawComments ? String(rawComments).trim() : '';
 
-      let rawStatusOfPayment = getVal(
-        ['Status of Payment', 'status_of_payment', 'Payment Status', 'payment_status', 'Status', 'status'],
-        ['status of payment']
-      );
+      let rawStatusOfPayment: any = null;
+      if (
+        statusOfPaymentColIdx !== -1 &&
+        row[statusOfPaymentColIdx] !== undefined &&
+        row[statusOfPaymentColIdx] !== null &&
+        String(row[statusOfPaymentColIdx]).trim() !== ''
+      ) {
+        rawStatusOfPayment = row[statusOfPaymentColIdx];
+      }
+      if (
+        rawStatusOfPayment === null &&
+        shiftedPaymentStatusColIdx !== -1 &&
+        row[shiftedPaymentStatusColIdx] !== undefined &&
+        row[shiftedPaymentStatusColIdx] !== null &&
+        String(row[shiftedPaymentStatusColIdx]).trim() !== ''
+      ) {
+        rawStatusOfPayment = row[shiftedPaymentStatusColIdx];
+      }
+      if (rawStatusOfPayment === null && rescuedStatusFromPrnCell) {
+        rawStatusOfPayment = rescuedStatusFromPrnCell;
+      }
       if (rawStatusOfPayment === null) {
-        const payStatIdx = headers.findIndex((h) => h && h.includes('payment status') && !h.includes('prn'));
-        if (payStatIdx !== -1 && row[payStatIdx] !== undefined && row[payStatIdx] !== null && String(row[payStatIdx]).trim() !== '') {
-          rawStatusOfPayment = row[payStatIdx];
+        const unnamedPayStatusIdx = row.findIndex(
+          (cell, colIdx) =>
+            (!headers[colIdx] || headers[colIdx].includes('payment') || headers[colIdx].includes('status')) &&
+            !headers[colIdx]?.includes('prn status') &&
+            isPaymentStatusValue(cell)
+        );
+        if (unnamedPayStatusIdx !== -1) {
+          rawStatusOfPayment = row[unnamedPayStatusIdx];
         }
       }
       const statusOfPayment = normalizeOpbPaymentStatus(

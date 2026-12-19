@@ -47,6 +47,7 @@ import {
   createMortgageDuplicateIndex,
   findMortgageDuplicate,
   formatMortgageDuplicateMessage,
+  isPaymentStatusValue,
   isPlaceholderPrn,
   mergeMissingMortgageFields,
 } from '../utils/mortgageDuplicate';
@@ -1438,6 +1439,11 @@ export const OpbMortgageService = {
       const raw = records[i] || {};
       const rowIndex = Number(raw._rowIndex || i + 1);
       const rawPrnVal = raw.prn ?? raw.PRN ?? raw.mortgage_no ?? raw.rim_no ?? '';
+      const rescuedPaymentStatus =
+        !String(raw.status_of_payment ?? raw.payment_status ?? '').trim() &&
+        isPaymentStatusValue(rawPrnVal)
+          ? String(rawPrnVal).trim()
+          : undefined;
       const shouldSplit = raw._splitSlashPrns !== false;
       const prnParts = shouldSplit ? splitOpbPrns(rawPrnVal) : [];
       if (shouldSplit && prnParts.length > 1) {
@@ -1445,6 +1451,7 @@ export const OpbMortgageService = {
           expandedRecords.push({
             ...raw,
             prn: singlePrn,
+            ...(rescuedPaymentStatus ? { status_of_payment: rescuedPaymentStatus } : {}),
             _rowIndex: rowIndex,
             _splitPart: raw._splitPart ?? partIdx + 1,
             _splitTotal: raw._splitTotal ?? prnParts.length,
@@ -1455,6 +1462,7 @@ export const OpbMortgageService = {
         expandedRecords.push({
           ...raw,
           prn: normalizeOpbPrnString(rawPrnVal),
+          ...(rescuedPaymentStatus ? { status_of_payment: rescuedPaymentStatus } : {}),
           _rowIndex: rowIndex,
         });
       }

@@ -24,6 +24,7 @@ import {
 } from '../../../services/ftbMortgageService';
 import {
   createMortgageDuplicateIndex,
+  isPaymentStatusValue,
   isPlaceholderPrn,
   mergeMissingMortgageFields,
   MortgageDuplicateMatch,
@@ -224,6 +225,8 @@ function extractFtbRecordsFromSheets(
     }
 
     const headers = (rows[headerRowIndex] || []).map((h) => normalizeHeader(h));
+    const stripHeaderPrefix = (h: string): string => h.replace(/^\d+[\.\)\-\s]+/, '').trim();
+    const strippedHeaders = headers.map(stripHeaderPrefix);
     const exactPrnHeaders = [
       'prn',
       'prn no',
@@ -242,11 +245,33 @@ function extractFtbRecordsFromSheets(
       'ref no',
       'reference no',
     ].map((c) => normalizeHeader(c));
-    const isExcludedPrnHeader = (h: string): boolean =>
-      !h || h.includes('status') || h.includes('date') || h.includes('amount');
+    const isExcludedPrnHeader = (h: string): boolean => {
+      if (!h) return true;
+      if (
+        h.includes('status') ||
+        h.includes('paid') ||
+        h.includes('unpaid') ||
+        h.includes('date') ||
+        h.includes('amount') ||
+        h.includes('remark') ||
+        h.includes('comment') ||
+        h.includes('note') ||
+        h.includes('fee') ||
+        h.includes('total') ||
+        h.includes('vat')
+      ) {
+        return true;
+      }
+      if (h.includes('payment') && !h.includes('payment ref') && !h.includes('payment reference')) {
+        return true;
+      }
+      return false;
+    };
     let prnColIdx = -1;
     for (const candidate of exactPrnHeaders) {
-      const idx = headers.indexOf(candidate);
+      const idx = headers.findIndex(
+        (h, colIdx) => h === candidate || strippedHeaders[colIdx] === candidate
+      );
       if (idx !== -1) {
         prnColIdx = idx;
         break;
@@ -254,11 +279,53 @@ function extractFtbRecordsFromSheets(
     }
     if (prnColIdx === -1) {
       for (const kw of ['prn', 'payment ref', 'mortgage no', 'rim']) {
-        const idx = headers.findIndex((h) => !isExcludedPrnHeader(h) && h.includes(kw));
+        const idx = headers.findIndex(
+          (h, colIdx) =>
+            !isExcludedPrnHeader(h) &&
+            (h.includes(kw) || strippedHeaders[colIdx].includes(kw))
+        );
         if (idx !== -1) {
           prnColIdx = idx;
           break;
         }
+      }
+    }
+
+    // Detect if the matched PRN column actually holds shifted Paid/Unpaid values across data rows
+    if (prnColIdx !== -1) {
+      let paymentStatusHits = 0;
+      let realPrnHits = 0;
+      for (let rIdx = headerRowIndex + 1; rIdx < rows.length; rIdx += 1) {
+        const cellVal = rows[rIdx]?.[prnColIdx];
+        if (cellVal === undefined || cellVal === null || String(cellVal).trim() === '') continue;
+        if (isPaymentStatusValue(cellVal)) {
+          paymentStatusHits += 1;
+        } else if (!isPlaceholderPrn(cellVal)) {
+          realPrnHits += 1;
+        }
+      }
+      if (paymentStatusHits > 0 && realPrnHits === 0) {
+        let reassignedIdx = -1;
+        for (const neighborIdx of [prnColIdx - 1, prnColIdx + 1]) {
+          if (neighborIdx < 0 || neighborIdx >= headers.length) continue;
+          if (headers[neighborIdx]) continue; // only inspect unnamed/merged adjacent columns
+          let neighborPrnHits = 0;
+          let neighborPayStatusHits = 0;
+          for (let rIdx = headerRowIndex + 1; rIdx < rows.length; rIdx += 1) {
+            const cellVal = rows[rIdx]?.[neighborIdx];
+            if (cellVal === undefined || cellVal === null || String(cellVal).trim() === '') continue;
+            if (isPaymentStatusValue(cellVal)) {
+              neighborPayStatusHits += 1;
+            } else if (!isPlaceholderPrn(cellVal)) {
+              neighborPrnHits += 1;
+            }
+          }
+          if (neighborPrnHits > 0 && neighborPayStatusHits === 0) {
+            reassignedIdx = neighborIdx;
+            break;
+          }
+        }
+        prnColIdx = reassignedIdx;
       }
     }
 

@@ -42,7 +42,34 @@ const IGNORED_PRN_TOKENS = new Set([
   'nil',
   'null',
   'undefined',
+  'paid',
+  'unpaid',
+  'not paid',
+  'partially paid',
+  'part paid',
+  'partially_paid',
+  'pending payment',
+  'fully paid',
 ]);
+
+export const isPaymentStatusValue = (raw: any): boolean => {
+  if (raw === null || raw === undefined) return false;
+  const cleaned = String(raw)
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return (
+    cleaned === 'paid' ||
+    cleaned === 'unpaid' ||
+    cleaned === 'not paid' ||
+    cleaned === 'partially paid' ||
+    cleaned === 'part paid' ||
+    cleaned === 'partially_paid' ||
+    cleaned === 'pending payment' ||
+    cleaned === 'fully paid'
+  );
+};
 
 export const isPlaceholderPrn = (raw: any): boolean => {
   if (raw === null || raw === undefined) return true;
@@ -52,6 +79,7 @@ export const isPlaceholderPrn = (raw: any): boolean => {
     .trim()
     .toLowerCase();
   if (!cleaned) return true;
+  if (isPaymentStatusValue(cleaned)) return true;
   const compactSlash = cleaned.replace(/\s*\/\s*/g, '/');
   if (IGNORED_PRN_TOKENS.has(cleaned) || IGNORED_PRN_TOKENS.has(compactSlash)) {
     return true;
