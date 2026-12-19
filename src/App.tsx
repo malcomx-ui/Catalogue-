@@ -91,6 +91,10 @@ const TeamMessengerView = lazyWithRetry(
   () => import('./components/ErpWorkspaceViews').then((m) => ({ default: m.TeamMessengerView })),
   'TeamMessengerView'
 );
+const MailWorkspace = lazyWithRetry(
+  () => import('./components/mail/MailWorkspace').then((m) => ({ default: m.MailWorkspace })),
+  'MailWorkspace'
+);
 const AuditTrailSecurityView = lazyWithRetry(
   () => import('./components/ErpWorkspaceViews').then((m) => ({ default: m.AuditTrailSecurityView })),
   'AuditTrailSecurityView'
@@ -1212,6 +1216,7 @@ const MainLayout: React.FC = () => {
                 onMarkAllRead={() => setUnreadMessagesCount(0)}
               />
             )}
+            {activeTab === 'mail' && (isStrictSuper ? <MailWorkspace /> : renderStaffDashboard())}
             {activeTab === 'announcements' && <AnnouncementsHub searchQuery={globalSearchQuery} />}
             {activeTab === 'audit_trail' &&
               (canAccessRestrictedWorkflow ? <AuditTrailSecurityView /> : renderStaffDashboard())}

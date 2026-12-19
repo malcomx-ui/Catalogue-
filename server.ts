@@ -7,6 +7,7 @@ import os from 'os';
 import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import { createCasesRouter } from './src/server/postgresCases.ts';
+import { createMailRouter, bootstrapMailCollections } from './src/server/mailRouter.ts';
 import { calculateUgandaWorkingDays } from './src/utils/ugandaHolidays.ts';
 import {
   computeDueBalance,
@@ -2218,6 +2219,8 @@ app.get('/api/database', (req: Request, res: Response) => {
     ftb_mortgages: [],
     opb_mortgages: [],
     mortgage_access_requests: [],
+    mail_accounts: [],
+    email_messages: [],
     users: (db.users || []).map(sanitizeUserRecordForClient),
   };
   res.json({
@@ -18893,6 +18896,61 @@ app.delete('/api/requisitions/:id', (req: Request, res: Response) => {
   });
 });
 
+// Super-Admin-Only cPanel IMAP/SMTP Mail Module (/api/mail/*)
+app.use(
+  '/api/mail',
+  createMailRouter({
+    pbRequest,
+    pbListCollectionWithMeta,
+    getPbSuperuserToken,
+    readDatabase,
+    writeDatabase,
+    verifyStrictSuperAdmin: async (req: Request) => {
+      const bearerToken = extractBearerToken(req);
+      if (!bearerToken) {
+        return {
+          ok: false,
+          status: 401,
+          error: 'Authentication required to access Firm Mail.',
+        };
+      }
+      const verified = await pbVerifyUserToken(bearerToken);
+      if (!verified) {
+        return {
+          ok: false,
+          status: 401,
+          error: 'Session expired or invalid. Please sign in again.',
+        };
+      }
+      const roleMeta = resolveCanonicalRole(
+        verified.role_id || verified.role,
+        verified.role_title,
+        verified.is_super_admin,
+        verified.email
+      );
+      const email = String(verified.email || '').trim().toLowerCase();
+      const isStrictSuper = Boolean(roleMeta.isSuperAdmin) && email !== 'charlesmuhumuza@mkadvocates.ug';
+      if (!isStrictSuper) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Access denied. Firm Mail is restricted exclusively to the Super Admin.',
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        token: bearerToken,
+        user: {
+          id: String(verified.id || ''),
+          email,
+          name: String(verified.full_name || verified.name || email || 'Super Admin').trim(),
+        },
+      };
+    },
+  })
+);
+
 // Ensure any unmatched /api/* request returns JSON 404 before static/Vite SPA fallback
 app.use('/api', (_req: Request, res: Response) => {
   res.status(404).json({ success: false, error: 'API endpoint not found.' });
@@ -18910,6 +18968,7 @@ async function runStartupPocketBaseSync(): Promise<void> {
       bootstrapFtbMortgagesCollection(suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
       bootstrapOpbMortgagesCollection(suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
       bootstrapMortgageAccessRequestsCollection(suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
+      bootstrapMailCollections(pbRequest, suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
     ]);
 
     const bootstrapTempPassword = String(

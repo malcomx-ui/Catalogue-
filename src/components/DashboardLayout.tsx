@@ -1,6 +1,11 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp, NavigationTab } from '../context/AppContext';
-import { getEffectiveUser, isUserAdmin, hasBuiltInMortgageViewAccess } from '../lib/supabase';
+import {
+  getEffectiveUser,
+  isUserAdmin,
+  isStrictSuperAdmin,
+  hasBuiltInMortgageViewAccess,
+} from '../lib/supabase';
 import {
   MortgageAccessService,
   MORTGAGE_ACCESS_UPDATED_EVENT,
@@ -85,6 +90,7 @@ import {
   ArrowRight,
   Clock,
   UserCircle2,
+  Mail,
 } from 'lucide-react';
 
 export interface DashboardLayoutProps {
@@ -128,6 +134,7 @@ const VIEW_TITLES: Record<NavigationTab, string> = {
   cash_requisitions: 'Cash Requisitions',
   approvals: 'Approvals Queue',
   messenger: 'Team Messenger',
+  mail: 'Firm Mail',
   announcements: 'Firm Announcements',
   legal_team: 'Staff & Workflow',
   branches: 'Firm Branches',
@@ -260,6 +267,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
   const effectiveUser = useMemo(() => getEffectiveUser(propUser || ctxUser), [propUser, ctxUser]);
   const isSuperAdmin = isSuperAdminUser(effectiveUser);
+  const isStrictSuper = isStrictSuperAdmin(effectiveUser);
   const isManagingPartner = isManagingPartnerUser(effectiveUser);
   const isOnlyFinanceAssistant = isFinanceAssistantUser(effectiveUser);
   const canAccessHr = useMemo(() => {
@@ -912,6 +920,15 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       },
     ];
 
+    if (isStrictSuper) {
+      operationsItems.splice(1, 0, {
+        id: 'mail',
+        label: 'Mail',
+        icon: Mail,
+        tab: 'mail',
+      });
+    }
+
     if (canAccessRestrictedWorkflow) {
       operationsItems.push({
         id: 'staff_workflow',
@@ -966,6 +983,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     canAccessHr,
     isAdmin,
     isSuperAdmin,
+    isStrictSuper,
     isManagingPartner,
     isOnlyFinanceAssistant,
     userPermissions.canCreateCases,

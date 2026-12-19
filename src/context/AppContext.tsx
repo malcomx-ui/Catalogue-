@@ -120,6 +120,7 @@ export type NavigationTab =
   | 'approvals'
   | 'cash_requisitions'
   | 'messenger'
+  | 'mail'
   | 'announcements'
   | 'audit_trail';
 
@@ -143,6 +144,7 @@ const ROUTE_TO_TAB_MAP: Array<{ prefix: string; tab: NavigationTab; mortgageActi
   { prefix: '/approvals', tab: 'approvals' },
   { prefix: '/cash-requisitions', tab: 'cash_requisitions' },
   { prefix: '/messenger', tab: 'messenger' },
+  { prefix: '/mail', tab: 'mail' },
   { prefix: '/announcements', tab: 'announcements' },
   { prefix: '/audit-trail', tab: 'audit_trail' },
   { prefix: '/settings', tab: 'settings' },
@@ -193,6 +195,8 @@ export const getRoutePathForTab = (
       return '/cash-requisitions';
     case 'messenger':
       return '/messenger';
+    case 'mail':
+      return '/mail';
     case 'announcements':
       return '/announcements';
     case 'audit_trail':
@@ -743,6 +747,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setSelectedMortgageBankState(getEffectiveDefaultMortgageBankForUser(effective));
     }
   }, [currentUser, selectedMortgageBank]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    if (activeTab === 'mail' && !isStrictSuperAdmin(getEffectiveUser(currentUser))) {
+      setActiveTabState('dashboard');
+      if (typeof window !== 'undefined' && window.location.pathname.startsWith('/mail')) {
+        try {
+          window.history.replaceState({ tab: 'dashboard' }, '', '/dashboard');
+        } catch {
+          // ignore restricted history context
+        }
+      }
+    }
+  }, [activeTab, currentUser, isAuthenticated]);
   const [staffDiaryEntries, setStaffDiaryEntries] = useState<StaffDiaryEntry[]>(() => {
     try {
       const saved = localStorage.getItem(LOCAL_STORAGE_KEY_STAFF_DIARY);
@@ -806,6 +824,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pushUrl?: boolean;
     }
   ) => {
+    const safeTab: NavigationTab =
+      tab === 'mail' && !isStrictSuperAdmin(getEffectiveUser(currentUser))
+        ? 'dashboard'
+        : tab;
+
     if (options?.branchId !== undefined) {
       setSelectedBranchFilter(options.branchId);
     }
@@ -815,7 +838,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSearchQuery('');
       }
     }
-    if (tab === 'legal_team') {
+    if (safeTab === 'legal_team') {
       const nextStaff = options?.staffKey !== undefined ? options.staffKey : null;
       setSelectedStaffKeyState(nextStaff);
     } else if (options?.staffKey !== undefined) {
@@ -823,16 +846,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const nextMortgageAction = options?.mortgageAction || 'workspace';
-    if (tab === 'mortgages') {
+    if (safeTab === 'mortgages') {
       setMortgageAction(nextMortgageAction);
       setMortgageActionNonce((n) => n + 1);
     }
 
-    setActiveTabState(tab);
+    setActiveTabState(safeTab);
     if (options?.pushUrl !== false) {
-      pushHistoryPath(tab, {
-        staffKey: tab === 'legal_team' ? (options?.staffKey !== undefined ? options.staffKey : null) : undefined,
-        mortgageAction: tab === 'mortgages' ? nextMortgageAction : undefined,
+      pushHistoryPath(safeTab, {
+        staffKey: safeTab === 'legal_team' ? (options?.staffKey !== undefined ? options.staffKey : null) : undefined,
+        mortgageAction: safeTab === 'mortgages' ? nextMortgageAction : undefined,
       });
     }
   };
