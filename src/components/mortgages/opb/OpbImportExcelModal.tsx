@@ -25,6 +25,7 @@ import {
 } from '../../../services/opbMortgageService';
 import {
   createMortgageDuplicateIndex,
+  isPlaceholderPrn,
   mergeMissingMortgageFields,
   MortgageDuplicateMatch,
 } from '../../../utils/mortgageDuplicate';
@@ -121,16 +122,18 @@ const parseExcelDate = (val: any): string => {
 interface OpbSheetData {
   sheetName: string;
   rows: any[][];
+  startRowNumber: number;
 }
 
-function extractExactSheetRows(ws: XLSX.WorkSheet): any[][] {
+function extractExactSheetRows(ws: XLSX.WorkSheet): { rows: any[][]; startRowNumber: number } {
   const rows = XLSX.utils.sheet_to_json<any[]>(ws, {
     header: 1,
     defval: '',
     raw: true,
+    blankrows: true,
   }) as any[][];
   const ref = ws['!ref'];
-  if (!ref) return rows;
+  if (!ref) return { rows, startRowNumber: 1 };
   const range = XLSX.utils.decode_range(ref);
   for (let r = range.s.r; r <= range.e.r; r += 1) {
     const rowIdx = r - range.s.r;
@@ -149,7 +152,7 @@ function extractExactSheetRows(ws: XLSX.WorkSheet): any[][] {
       }
     }
   }
-  return rows;
+  return { rows, startRowNumber: range.s.r + 1 };
 }
 
 function extractOpbRecordsFromSheets(
@@ -226,12 +229,50 @@ function extractOpbRecordsFromSheets(
     }
 
     const headers = (rows[headerRowIndex] || []).map((h) => normalizeHeader(h));
+    const exactPrnHeaders = [
+      'prn',
+      'prn no',
+      'prn no.',
+      'prn number',
+      'payment reference',
+      'payment reference number',
+      'payment ref',
+      'mortgage no',
+      'mortgage no.',
+      'mortgage_no',
+      'rim no',
+      'rim no.',
+      'rim_no',
+      'file no',
+      'ref no',
+      'reference no',
+    ].map((c) => normalizeHeader(c));
+    const isExcludedPrnHeader = (h: string): boolean =>
+      !h || h.includes('status') || h.includes('date') || h.includes('amount');
+    let prnColIdx = -1;
+    for (const candidate of exactPrnHeaders) {
+      const idx = headers.indexOf(candidate);
+      if (idx !== -1) {
+        prnColIdx = idx;
+        break;
+      }
+    }
+    if (prnColIdx === -1) {
+      for (const kw of ['prn', 'payment ref', 'mortgage no', 'rim']) {
+        const idx = headers.findIndex((h) => !isExcludedPrnHeader(h) && h.includes(kw));
+        if (idx !== -1) {
+          prnColIdx = idx;
+          break;
+        }
+      }
+    }
 
     for (let i = headerRowIndex + 1; i < rows.length; i += 1) {
       const row = rows[i];
       if (!Array.isArray(row) || row.length === 0) continue;
       const hasContent = row.some((c) => c !== undefined && c !== null && String(c).trim() !== '');
       if (!hasContent) continue;
+      const excelRowNumber = (sheet.startRowNumber || 1) + i;
 
       const getVal = (exactCandidates: string[], partialKeywords: string[] = []): any => {
         for (const candidate of exactCandidates) {
@@ -275,28 +316,11 @@ function extractOpbRecordsFromSheets(
         continue;
       }
 
-      const rawPrn = getVal(
-        [
-          'PRN',
-          'prn',
-          'PRN No',
-          'PRN No.',
-          'PRN Number',
-          'Payment Reference',
-          'Payment Reference Number',
-          'Payment Ref',
-          'Mortgage No',
-          'Mortgage No.',
-          'mortgage_no',
-          'RIM NO',
-          'RIM NO.',
-          'rim_no',
-          'File No',
-          'Ref No',
-          'Reference No',
-        ],
-        ['prn', 'payment ref', 'mortgage no', 'rim']
-      );
+      const rawPrnCell = prnColIdx !== -1 ? row[prnColIdx] : null;
+      const rawPrn =
+        rawPrnCell !== undefined && rawPrnCell !== null && !isPlaceholderPrn(rawPrnCell)
+          ? rawPrnCell
+          : null;
       const prnParts = splitOpbPrns(rawPrn);
       const prn = prnParts.join(' / ');
 
@@ -591,8 +615,8 @@ function extractOpbRecordsFromSheets(
         department: 'Banking & Securities',
         assigned_lawyer_name: options.assignedLawyerName,
         assigned_lawyer_id: options.assignedLawyerId,
-        _rowIndex: i + 1,
-        _sourceRowNumber: i + 1,
+        _rowIndex: excelRowNumber,
+        _sourceRowNumber: excelRowNumber,
       };
 
       if (options.splitSlashPrns && prnParts.length > 1) {
@@ -671,8 +695,10 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
   const [existingRecords, setExistingRecords] = useState<OpbMortgageRecord[]>([]);
   const [loadingExistingRecords, setLoadingExistingRecords] = useState<boolean>(canImportMortgages);
   const [liveRecordsReady, setLiveRecordsReady] = useState<boolean>(false);
+  const [parseVersion, setParseVersion] = useState<number>(0);
   const loadedInitialFileRef = useRef<File | null>(null);
   const liveFetchSeqRef = useRef<number>(0);
+  const fileLoadSeqRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -753,6 +779,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
     });
   }, [
     sheets,
+    parseVersion,
     sheetSelection,
     firmBranchStation,
     assignedBranchMeta.id,
@@ -807,9 +834,11 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
 
     const dupIndex = createMortgageDuplicateIndex(existingRecords);
     const handledRegisterIds = new Set<string>();
+    const isMultiSheetSelection = sheetSelection === 'ALL' && sheets.length > 1;
 
     parsedRecords.forEach((rec, idx) => {
       const rowNum = Number(rec?._sourceRowNumber || idx + 1);
+      const sheetTag = isMultiSheetSelection ? String(rec?.source_sheet || '').trim() || undefined : undefined;
       const check = validateOpbRequiredFields(rec);
       if (check.errors.length > 0) {
         const missing: string[] = [];
@@ -855,7 +884,11 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
             match: duplicateMatch,
           });
           actionable.push(rec);
-          dupIndex.add(mergeRes.mergedRecord, { source: 'upload', rowNumber: rowNum });
+          dupIndex.add(mergeRes.mergedRecord, {
+            source: 'upload',
+            rowNumber: rowNum,
+            sheetName: sheetTag,
+          });
           return;
         }
 
@@ -872,7 +905,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
 
       fresh.push(rec);
       actionable.push(rec);
-      dupIndex.add(rec, { source: 'upload', rowNumber: rowNum });
+      dupIndex.add(rec, { source: 'upload', rowNumber: rowNum, sheetName: sheetTag });
     });
 
     return {
@@ -882,7 +915,15 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
       duplicateRecords: duplicates,
       actionableRecords: actionable,
     };
-  }, [parsedRecords, existingRecords, liveRecordsReady, loadingExistingRecords]);
+  }, [
+    parsedRecords,
+    existingRecords,
+    liveRecordsReady,
+    loadingExistingRecords,
+    parseVersion,
+    sheetSelection,
+    sheets.length,
+  ]);
 
   const duplicateBreakdown = useMemo(() => {
     let inRegister = 0;
@@ -938,26 +979,39 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
 
   const handleFileLoad = useCallback(
     async (file: File) => {
+      const loadSeq = ++fileLoadSeqRef.current;
       setErrorMsg(null);
       setSuccessMsg(null);
       setProgressMsg(null);
+      setSheets([]);
+      setSheetSelection('ALL');
       setFileName(file.name);
 
       try {
         const [buffer] = await Promise.all([file.arrayBuffer(), loadLiveExistingRecords()]);
+        if (!isMountedRef.current || loadSeq !== fileLoadSeqRef.current) return;
+
         const isCsv = file.name.toLowerCase().endsWith('.csv');
         const workbook = XLSX.read(buffer, { type: 'array', cellDates: false, raw: isCsv });
         const extractedSheets: OpbSheetData[] = (workbook.SheetNames || []).map((name) => {
           const ws = workbook.Sheets[name];
-          const rows = ws ? extractExactSheetRows(ws) : [];
-          return { sheetName: name, rows };
+          const extracted = ws
+            ? extractExactSheetRows(ws)
+            : { rows: [], startRowNumber: 1 };
+          return {
+            sheetName: name,
+            rows: extracted.rows,
+            startRowNumber: extracted.startRowNumber,
+          };
         });
 
         if (extractedSheets.length === 0) {
           throw new Error('The selected workbook does not contain any readable sheets.');
         }
 
+        if (!isMountedRef.current || loadSeq !== fileLoadSeqRef.current) return;
         setSheets(extractedSheets);
+        setParseVersion((v) => v + 1);
 
         if (extractedSheets.length === 1) {
           setSheetSelection(extractedSheets[0].sheetName);
@@ -965,7 +1019,9 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
           setSheetSelection('ALL');
         }
       } catch (err: any) {
+        if (!isMountedRef.current || loadSeq !== fileLoadSeqRef.current) return;
         setSheets([]);
+        setParseVersion((v) => v + 1);
         setErrorMsg(
           err?.message ||
             'Could not read spreadsheet. Please upload a valid .xlsx, .xls, or .csv file.'

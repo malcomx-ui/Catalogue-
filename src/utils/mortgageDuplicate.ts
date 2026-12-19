@@ -21,11 +21,46 @@ export interface MortgageDuplicateMatch {
   matchedRecord: Record<string, any>;
   matchedPrn?: string;
   matchedRowNumber?: number;
+  matchedSheetName?: string;
   shortLabel: string;
   reason: string;
 }
 
-const IGNORED_PRN_TOKENS = new Set(['', '-', '--', 'n/a', 'na', 'none', 'nil', 'null', 'undefined']);
+const IGNORED_PRN_TOKENS = new Set([
+  '',
+  '-',
+  '--',
+  '---',
+  '–',
+  '—',
+  'n/a',
+  'na',
+  'n.a',
+  'n.a.',
+  'not applicable',
+  'none',
+  'nil',
+  'null',
+  'undefined',
+]);
+
+export const isPlaceholderPrn = (raw: any): boolean => {
+  if (raw === null || raw === undefined) return true;
+  const cleaned = String(raw)
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!cleaned) return true;
+  const compactSlash = cleaned.replace(/\s*\/\s*/g, '/');
+  if (IGNORED_PRN_TOKENS.has(cleaned) || IGNORED_PRN_TOKENS.has(compactSlash)) {
+    return true;
+  }
+  if (/^[-–—_./\\,\s]+$/.test(cleaned)) {
+    return true;
+  }
+  return false;
+};
 
 const normalizeTextKey = (val: any): string =>
   String(val ?? '')
@@ -69,13 +104,18 @@ export const normalizeLoanAmountKey = (record: Record<string, any>): number => {
 };
 
 export const extractNormalizedPrnTokens = (rawPrn: any): string[] => {
-  if (rawPrn === null || rawPrn === undefined) return [];
-  const str = String(rawPrn).trim();
+  if (isPlaceholderPrn(rawPrn)) return [];
+  const str = String(rawPrn)
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!str) return [];
-  const parts = str
+  // Strip standalone "n/a" / "n / a" placeholders before splitting on "/" so "N/A" is never split into "N" and "A"
+  const sanitized = str.replace(/(^|[/,;\n\s])n\s*\/\s*a(?=$|[/,;\n\s])/gi, '$1');
+  const parts = sanitized
     .split(/[/,;\n]+/)
     .map((p) => p.replace(/\s+/g, ' ').trim())
-    .filter((p) => !IGNORED_PRN_TOKENS.has(p.toLowerCase()));
+    .filter((p) => !isPlaceholderPrn(p));
   const seen = new Set<string>();
   const tokens: string[] = [];
   for (const part of parts) {
@@ -93,6 +133,7 @@ interface IndexedDuplicateEntry {
   id: string;
   source: MortgageDuplicateSource;
   rowNumber?: number;
+  sheetName?: string;
   prnTokens: string[];
   borrowerKey: string;
   dateKey: string;
@@ -103,7 +144,8 @@ interface IndexedDuplicateEntry {
 const buildIndexedEntry = (
   record: Record<string, any>,
   source: MortgageDuplicateSource,
-  rowNumber?: number
+  rowNumber?: number,
+  sheetName?: string
 ): IndexedDuplicateEntry => {
   const rawPrn =
     record?.prn ??
@@ -126,6 +168,7 @@ const buildIndexedEntry = (
     id: String(record?.id ?? '').trim(),
     source,
     rowNumber,
+    sheetName,
     prnTokens: extractNormalizedPrnTokens(rawPrn),
     borrowerKey: normalizeTextKey(borrowerRaw),
     dateKey: normalizeInstructionDateKey(record),
@@ -139,11 +182,16 @@ const formatReasonForMatch = (
   entry: IndexedDuplicateEntry,
   matchedPrn?: string
 ): { shortLabel: string; reason: string } => {
+  const rowRef = entry.rowNumber
+    ? entry.sheetName
+      ? `${entry.sheetName} · Row ${entry.rowNumber}`
+      : `Row ${entry.rowNumber}`
+    : '';
   const sourceLabel =
     entry.source === 'register'
       ? 'existing register'
-      : entry.rowNumber
-        ? `earlier uploaded row (Row ${entry.rowNumber})`
+      : rowRef
+        ? `earlier uploaded row (${rowRef})`
         : 'earlier uploaded row';
 
   const borrowerDisplay = String(
@@ -159,7 +207,7 @@ const formatReasonForMatch = (
       shortLabel:
         entry.source === 'register'
           ? `Duplicate PRN in register`
-          : `Duplicate PRN in file${entry.rowNumber ? ` (Row ${entry.rowNumber})` : ''}`,
+          : `Duplicate PRN in file${rowRef ? ` (${rowRef})` : ''}`,
       reason: `PRN "${prnDisplay || matchedPrn}" already exists in ${sourceLabel} (${borrowerDisplay}${entry.dateKey ? `, ${entry.dateKey}` : ''}).`,
     };
   }
@@ -169,7 +217,7 @@ const formatReasonForMatch = (
       shortLabel:
         entry.source === 'register'
           ? `Duplicate record in register`
-          : `Duplicate in file${entry.rowNumber ? ` (Row ${entry.rowNumber})` : ''}`,
+          : `Duplicate in file${rowRef ? ` (${rowRef})` : ''}`,
       reason: `Borrower "${borrowerDisplay}" with instruction date ${dateDisplay} and loan amount ${loanDisplay} already exists in ${sourceLabel}.`,
     };
   }
@@ -178,7 +226,7 @@ const formatReasonForMatch = (
     shortLabel:
       entry.source === 'register'
         ? `Duplicate record in register`
-        : `Duplicate in file${entry.rowNumber ? ` (Row ${entry.rowNumber})` : ''}`,
+        : `Duplicate in file${rowRef ? ` (${rowRef})` : ''}`,
     reason: `Borrower "${borrowerDisplay}" with instruction date ${dateDisplay} and matching property description already exists in ${sourceLabel}.`,
   };
 };
@@ -186,7 +234,7 @@ const formatReasonForMatch = (
 export interface MortgageDuplicateIndex {
   add: (
     record: Record<string, any>,
-    options?: { source?: MortgageDuplicateSource; rowNumber?: number }
+    options?: { source?: MortgageDuplicateSource; rowNumber?: number; sheetName?: string }
   ) => void;
   findDuplicate: (
     candidate: Record<string, any>,
@@ -216,10 +264,15 @@ export function createMortgageDuplicateIndex(
 
   const add = (
     record: Record<string, any>,
-    options?: { source?: MortgageDuplicateSource; rowNumber?: number }
+    options?: { source?: MortgageDuplicateSource; rowNumber?: number; sheetName?: string }
   ) => {
     if (!record || typeof record !== 'object') return;
-    const entry = buildIndexedEntry(record, options?.source || 'register', options?.rowNumber);
+    const entry = buildIndexedEntry(
+      record,
+      options?.source || 'register',
+      options?.rowNumber,
+      options?.sheetName
+    );
 
     for (const token of entry.prnTokens) {
       pushToMap(byPrn, token, entry);
@@ -273,6 +326,7 @@ export function createMortgageDuplicateIndex(
           matchedRecord: hit.record,
           matchedPrn: token,
           matchedRowNumber: hit.rowNumber,
+          matchedSheetName: hit.sheetName,
           shortLabel,
           reason,
         };
@@ -299,6 +353,7 @@ export function createMortgageDuplicateIndex(
               source: hit.source,
               matchedRecord: hit.record,
               matchedRowNumber: hit.rowNumber,
+              matchedSheetName: hit.sheetName,
               shortLabel,
               reason,
             };
@@ -320,6 +375,7 @@ export function createMortgageDuplicateIndex(
               source: hit.source,
               matchedRecord: hit.record,
               matchedRowNumber: hit.rowNumber,
+              matchedSheetName: hit.sheetName,
               shortLabel,
               reason,
             };

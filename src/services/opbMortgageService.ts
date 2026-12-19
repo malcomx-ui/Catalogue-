@@ -47,6 +47,7 @@ import {
   createMortgageDuplicateIndex,
   findMortgageDuplicate,
   formatMortgageDuplicateMessage,
+  isPlaceholderPrn,
   mergeMissingMortgageFields,
 } from '../utils/mortgageDuplicate';
 
@@ -187,23 +188,26 @@ export function formatExactOpbPrn(raw: any): string {
 }
 
 export function splitOpbPrns(raw: any): string[] {
-  if (raw === null || raw === undefined) return [];
+  if (isPlaceholderPrn(raw)) return [];
   if (typeof raw === 'number') {
     const single = formatExactOpbPrn(raw);
-    return single ? [single] : [];
+    return single && !isPlaceholderPrn(single) ? [single] : [];
   }
   const str = String(raw).replace(/\u00a0/g, ' ').trim();
-  if (!str) return [];
-  if (!str.includes('/')) {
-    const single = formatExactOpbPrn(str);
-    return single ? [single] : [];
+  if (!str || isPlaceholderPrn(str)) return [];
+  const sanitized = str.replace(/(^|[/,;\n\s])n\s*\/\s*a(?=$|[/,;\n\s])/gi, '$1');
+  if (!sanitized.includes('/')) {
+    const single = formatExactOpbPrn(sanitized);
+    return single && !isPlaceholderPrn(single) ? [single] : [];
   }
   const seen = new Set<string>();
   const parts: string[] = [];
-  for (const segment of str.split('/')) {
+  for (const segment of sanitized.split('/')) {
     const formatted = formatExactOpbPrn(segment);
-    if (formatted && !seen.has(formatted)) {
-      seen.add(formatted);
+    if (!formatted || isPlaceholderPrn(formatted)) continue;
+    const key = formatted.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
       parts.push(formatted);
     }
   }

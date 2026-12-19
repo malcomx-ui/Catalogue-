@@ -351,9 +351,67 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   );
   const canAccessApprovals =
     canAccessApprovalsNav(effectiveUser) || canApproveRequisitions || hasRequisitionApprovalItems;
-  const showApprovalsNav = Boolean(
-    isSuperAdmin || isManagingPartner || hasRequisitionParityAccess
-  );
+  const isSidebarApprover = useMemo(() => {
+    if (!effectiveUser) return false;
+    if (
+      isSuperAdmin ||
+      isManagingPartner ||
+      hasRequisitionParityAccess ||
+      canAccessApprovalsNav(effectiveUser) ||
+      isAdminFinanceAssistantUser(effectiveUser) ||
+      isFinanceAssistantUser(effectiveUser)
+    ) {
+      return true;
+    }
+    const u = effectiveUser as any;
+    if (
+      Boolean(
+        u.canApproveLeave ||
+          u.can_approve_leave ||
+          u.isLevel1Approver ||
+          u.is_level1_approver ||
+          u.isLevel2Approver ||
+          u.is_level2_approver ||
+          u.isFinalApprover ||
+          u.is_final_approver ||
+          u.isBranchAdmin ||
+          u.is_branch_admin ||
+          pbAuthRecord?.can_approve_leave ||
+          pbAuthRecord?.is_level1_approver ||
+          pbAuthRecord?.is_level2_approver ||
+          pbAuthRecord?.is_final_approver ||
+          pbAuthRecord?.is_branch_admin
+      )
+    ) {
+      return true;
+    }
+    const normalizedRole = String(effectiveUser.role || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    const normalizedRoleId = String(u.roleId || u.role_id || pbAuthRecord?.role_id || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    return Boolean(
+      normalizedRole === 'partner' ||
+        normalizedRole === 'managing_partner' ||
+        normalizedRole === 'team_lead' ||
+        normalizedRole === 'branch_admin' ||
+        normalizedRole === 'approver' ||
+        normalizedRoleId === 'role_partner' ||
+        normalizedRoleId === 'role_managing_partner' ||
+        normalizedRoleId === 'role_team_lead' ||
+        normalizedRoleId === 'branch_admin' ||
+        normalizedRoleId === 'role_approver'
+    );
+  }, [
+    effectiveUser,
+    pbAuthRecord,
+    isSuperAdmin,
+    isManagingPartner,
+    hasRequisitionParityAccess,
+  ]);
   const canAccessRestrictedWorkflow = canAccessRestrictedWorkflowNav(effectiveUser);
   const canAccessCashRequisitions =
     canAccessCashRequisitionsNav(effectiveUser) || hasRequisitionParityAccess;
@@ -820,7 +878,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       { id: 'mortgages', label: 'Mortgages', icon: Landmark, tab: 'mortgages' },
     ];
 
-    if (canAccessCashRequisitions) {
+    if (isSidebarApprover) {
       financeItems.push({
         id: 'cash_requisitions',
         label: 'Cash Requisitions',
@@ -828,9 +886,6 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         tab: 'cash_requisitions',
         badge: cashRequisitionsBadgeCount > 0 ? cashRequisitionsBadgeCount : undefined,
       });
-    }
-
-    if (showApprovalsNav) {
       financeItems.push({
         id: 'approvals',
         label: 'Approvals',
@@ -906,9 +961,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       { id: 'operations', label: 'Firm & Operations', items: operationsItems },
     ];
   }, [
-    showApprovalsNav,
+    isSidebarApprover,
     canAccessRestrictedWorkflow,
-    canAccessCashRequisitions,
     canAccessHr,
     isAdmin,
     isSuperAdmin,
