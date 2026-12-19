@@ -3,12 +3,40 @@ import { getPbAuthToken } from '../lib/pocketbase';
 export const PB_MAIL_ACCOUNTS_COLLECTION = 'mail_accounts';
 export const PB_EMAIL_MESSAGES_COLLECTION = 'email_messages';
 
-export type MailFolder = 'inbox' | 'starred' | 'sent' | 'drafts' | 'archive' | 'trash';
+export type MailFolder =
+  | 'inbox'
+  | 'unread'
+  | 'starred'
+  | 'flagged'
+  | 'attachments'
+  | 'linked'
+  | 'snoozed'
+  | 'scheduled'
+  | 'sent'
+  | 'drafts'
+  | 'archive'
+  | 'trash';
+
 export type LinkedMortgageCollection =
   | 'ftb_mortgages'
   | 'opb_mortgages'
   | 'centenary_mortgage_cases'
   | '';
+
+export type BulkMailAction =
+  | 'mark_read'
+  | 'mark_unread'
+  | 'star'
+  | 'unstar'
+  | 'flag'
+  | 'unflag'
+  | 'archive'
+  | 'unarchive'
+  | 'snooze'
+  | 'unsnooze'
+  | 'move'
+  | 'delete'
+  | 'permanent_delete';
 
 export interface MailAttachmentItem {
   index: number;
@@ -41,8 +69,39 @@ export interface MailAccount {
   oldest_synced_date?: string;
   last_synced_at?: string;
   is_active: boolean;
+  signature_html?: string;
+  signature_text?: string;
+  signature_enabled_compose?: boolean;
+  signature_enabled_reply_forward?: boolean;
+  is_default_account?: boolean;
   created?: string;
   updated?: string;
+}
+
+export interface MailAccountSettingsPayload {
+  accountId: string;
+  display_name?: string;
+  signature_html: string;
+  signature_text?: string;
+  signature_enabled_compose: boolean;
+  signature_enabled_reply_forward: boolean;
+  is_default_account?: boolean;
+}
+
+export interface MailSettingsResponse {
+  defaultAccountId: string;
+  activeAccountId: string;
+  accounts: MailAccount[];
+  settings: {
+    accountId: string;
+    email_address: string;
+    display_name: string;
+    signature_html: string;
+    signature_text: string;
+    signature_enabled_compose: boolean;
+    signature_enabled_reply_forward: boolean;
+    is_default_account: boolean;
+  } | null;
 }
 
 export interface SaveMailAccountInput {
@@ -58,17 +117,19 @@ export interface SaveMailAccountInput {
   username: string;
   password?: string;
   sync_window_days?: number;
+  is_default_account?: boolean;
 }
 
 export interface EmailMessage {
   id: string;
   account_id: string;
   owner_user_id: string;
-  folder: 'inbox' | 'sent' | 'drafts' | 'archive' | 'trash';
+  folder: 'inbox' | 'sent' | 'drafts' | 'scheduled' | 'archive' | 'trash';
   remote_folder?: string;
   imap_uid?: number;
   message_id: string;
   thread_id: string;
+  thread_count?: number;
   in_reply_to?: string;
   references?: string;
   from_name: string;
@@ -83,8 +144,12 @@ export interface EmailMessage {
   date_sent: string;
   is_read: boolean;
   is_starred: boolean;
+  is_flagged?: boolean;
   is_archived: boolean;
   is_trashed: boolean;
+  snoozed_until?: string;
+  scheduled_send_at?: string;
+  schedule_status?: '' | 'scheduled' | 'sent' | 'cancelled' | 'failed';
   has_attachments: boolean;
   attachments_json?: MailAttachmentItem[];
   linked_case_id?: string;
@@ -99,7 +164,13 @@ export interface EmailMessage {
 export interface MailFolderCounts {
   inbox: number;
   inboxUnread: number;
+  unread: number;
   starred: number;
+  flagged: number;
+  attachments: number;
+  linked: number;
+  snoozed: number;
+  scheduled: number;
   sent: number;
   drafts: number;
   archive: number;
@@ -146,6 +217,7 @@ export interface SendMailPayload {
   html_body?: string;
   in_reply_to?: string;
   references?: string;
+  scheduled_send_at?: string;
   attachments?: MailUploadAttachment[];
   linked_case_id?: string;
   linked_case_label?: string;
@@ -201,8 +273,8 @@ export function formatBytesCompact(bytes?: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function buildSandboxedEmailDocument(rawHtml: string, isDark: boolean): string {
-  const cleaned = String(rawHtml || '')
+export function sanitizeEmailHtmlClient(rawHtml: string): string {
+  return String(rawHtml || '')
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
     .replace(/<object[\s\S]*?<\/object>/gi, '')
@@ -211,6 +283,33 @@ export function buildSandboxedEmailDocument(rawHtml: string, isDark: boolean): s
     .replace(/<base[\s\S]*?>/gi, '')
     .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/(href|src)\s*=\s*(['"])\s*(javascript:|vbscript:|data:text\/html)[^'"]*\2/gi, '$1="#"');
+}
+
+export function htmlToPlainText(rawHtml: string): string {
+  return String(rawHtml || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function plainTextToHtml(text: string): string {
+  const escaped = String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  return escaped.replace(/\n/g, '<br />');
+}
+
+export function buildSandboxedEmailDocument(rawHtml: string, isDark: boolean): string {
+  const cleaned = sanitizeEmailHtmlClient(rawHtml);
 
   const textColor = isDark ? '#e2e8f0' : '#1d2d3e';
   const bgColor = isDark ? '#0f172a' : '#ffffff';
@@ -242,6 +341,7 @@ export function buildSandboxedEmailDocument(rawHtml: string, isDark: boolean): s
     border-left: 2px solid ${isDark ? '#334155' : '#cbd5e1'};
     color: ${isDark ? '#94a3b8' : '#475569'};
   }
+  hr { border: none; border-top: 1px solid ${isDark ? '#334155' : '#e2e8f0'}; margin: 12px 0; }
   table { max-width: 100%; border-collapse: collapse; }
 </style>
 </head>
@@ -261,6 +361,20 @@ export const MailService = {
       body: JSON.stringify(input),
     });
     return res.account;
+  },
+
+  async getSettings(accountId?: string): Promise<MailSettingsResponse> {
+    const qs = accountId ? `?accountId=${encodeURIComponent(accountId)}` : '';
+    return mailApiFetch<MailSettingsResponse>(`/settings${qs}`);
+  },
+
+  async saveSettings(
+    payload: MailAccountSettingsPayload
+  ): Promise<{ account: MailAccount; accounts: MailAccount[] }> {
+    return mailApiFetch<{ account: MailAccount; accounts: MailAccount[] }>('/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
   },
 
   async testAccount(accountId: string): Promise<{
@@ -329,8 +443,39 @@ export const MailService = {
     );
   },
 
-  async sendMail(payload: SendMailPayload): Promise<{ message: EmailMessage; appendedToSent: boolean }> {
-    return mailApiFetch<{ message: EmailMessage; appendedToSent: boolean }>('/messages/send', {
+  async sendMail(
+    payload: SendMailPayload
+  ): Promise<{ message: EmailMessage; appendedToSent: boolean; scheduled?: boolean }> {
+    return mailApiFetch<{ message: EmailMessage; appendedToSent: boolean; scheduled?: boolean }>(
+      '/messages/send',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async sendScheduledNow(id: string): Promise<{ message: EmailMessage; appendedToSent: boolean }> {
+    return mailApiFetch<{ message: EmailMessage; appendedToSent: boolean }>(
+      `/messages/${encodeURIComponent(id)}/send-scheduled`,
+      { method: 'POST' }
+    );
+  },
+
+  async cancelScheduled(id: string): Promise<{ draft: EmailMessage }> {
+    return mailApiFetch<{ draft: EmailMessage }>(
+      `/messages/${encodeURIComponent(id)}/cancel-schedule`,
+      { method: 'POST' }
+    );
+  },
+
+  async bulkAction(payload: {
+    ids: string[];
+    action: BulkMailAction;
+    folder?: 'inbox' | 'archive' | 'trash';
+    snoozed_until?: string;
+  }): Promise<{ updatedCount: number }> {
+    return mailApiFetch<{ updatedCount: number }>('/messages/bulk', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -352,8 +497,10 @@ export const MailService = {
         EmailMessage,
         | 'is_read'
         | 'is_starred'
+        | 'is_flagged'
         | 'is_archived'
         | 'is_trashed'
+        | 'snoozed_until'
         | 'folder'
         | 'linked_case_id'
         | 'linked_case_label'

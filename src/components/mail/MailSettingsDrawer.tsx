@@ -1,0 +1,1102 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  X,
+  PenLine,
+  Server,
+  Bold,
+  Italic,
+  Underline,
+  Link2,
+  Minus,
+  Sparkles,
+  Eye,
+  Code2,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  Plus,
+  Trash2,
+  ShieldCheck,
+  Save,
+  Star,
+} from 'lucide-react';
+import {
+  MailService,
+  buildSandboxedEmailDocument,
+  htmlToPlainText,
+  sanitizeEmailHtmlClient,
+  type MailAccount,
+} from '../../services/mailService';
+
+export type MailSettingsTab = 'signature' | 'accounts';
+
+export interface MailSettingsDrawerProps {
+  isOpen: boolean;
+  initialTab?: MailSettingsTab;
+  accounts: MailAccount[];
+  activeAccountId: string;
+  onClose: () => void;
+  onAccountsUpdated: (accounts: MailAccount[], preferredAccountId?: string) => void;
+  onNotify: (notice: { type: 'success' | 'error'; text: string }) => void;
+}
+
+interface AccountFormState {
+  id?: string;
+  display_name: string;
+  email_address: string;
+  username: string;
+  password: string;
+  imap_host: string;
+  imap_port: number;
+  imap_secure: boolean;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_secure: boolean;
+  sync_window_days: number;
+  is_default_account: boolean;
+}
+
+const EMPTY_ACCOUNT_FORM: AccountFormState = {
+  display_name: '',
+  email_address: '',
+  username: '',
+  password: '',
+  imap_host: 'mail.mkadvocates.ug',
+  imap_port: 993,
+  imap_secure: true,
+  smtp_host: 'mail.mkadvocates.ug',
+  smtp_port: 465,
+  smtp_secure: true,
+  sync_window_days: 90,
+  is_default_account: false,
+};
+
+function buildFirmTemplateHtml(displayName: string, email: string): string {
+  const safeName = (displayName || 'Managing Chambers').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const safeEmail = (email || 'info@mkadvocates.ug').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return [
+    `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 13px; color: #1e293b; line-height: 1.5;">`,
+    `  <p style="margin: 0 0 6px 0;">Kind regards,</p>`,
+    `  <p style="margin: 0; font-weight: 600; color: #0f172a;">${safeName}</p>`,
+    `  <p style="margin: 0; color: #475569;">M/S Muhumuza, Kiiza &amp; Co. Advocates</p>`,
+    `  <hr style="border: none; border-top: 1px solid #cbd5e1; margin: 8px 0;" />`,
+    `  <p style="margin: 0; font-size: 12px; color: #64748b;">Email: <a href="mailto:${safeEmail}" style="color: #0070F2; text-decoration: none;">${safeEmail}</a> &nbsp;·&nbsp; Kampala, Uganda</p>`,
+    `  <p style="margin: 6px 0 0 0; font-size: 11px; color: #94a3b8;">CONFIDENTIALITY NOTICE: This email and any attachments are privileged and intended solely for the addressee.</p>`,
+    `</div>`,
+  ].join('\n');
+}
+
+export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
+  isOpen,
+  initialTab = 'signature',
+  accounts,
+  activeAccountId,
+  onClose,
+  onAccountsUpdated,
+  onNotify,
+}) => {
+  const [tab, setTab] = useState<MailSettingsTab>(initialTab);
+
+  // E-Signature tab state
+  const [sigAccountId, setSigAccountId] = useState<string>('');
+  const [sigDisplayName, setSigDisplayName] = useState<string>('');
+  const [sigHtml, setSigHtml] = useState<string>('');
+  const [sigComposeEnabled, setSigComposeEnabled] = useState<boolean>(true);
+  const [sigReplyEnabled, setSigReplyEnabled] = useState<boolean>(true);
+  const [sigIsDefault, setSigIsDefault] = useState<boolean>(false);
+  const [editorMode, setEditorMode] = useState<'visual' | 'html'>('visual');
+  const [showLinkInput, setShowLinkInput] = useState<boolean>(false);
+  const [linkUrl, setLinkUrl] = useState<string>('https://');
+  const [linkText, setLinkText] = useState<string>('');
+  const [savingSignature, setSavingSignature] = useState<boolean>(false);
+  const [drawerNotice, setDrawerNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // cPanel Account form tab state
+  const [accountForm, setAccountForm] = useState<AccountFormState>(EMPTY_ACCOUNT_FORM);
+  const [savingAccount, setSavingAccount] = useState<boolean>(false);
+  const [testingAccount, setTestingAccount] = useState<boolean>(false);
+  const [deletingAccount, setDeletingAccount] = useState<boolean>(false);
+  const [testResult, setTestResult] = useState<{
+    imap: { ok: boolean; error?: string };
+    smtp: { ok: boolean; error?: string };
+  } | null>(null);
+
+  const visualEditorRef = useRef<HTMLDivElement | null>(null);
+
+  const isDark =
+    typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+
+  const syncAccountToSignatureForm = (acc: MailAccount | undefined) => {
+    if (!acc) {
+      setSigAccountId('');
+      setSigDisplayName('');
+      setSigHtml('');
+      setSigComposeEnabled(true);
+      setSigReplyEnabled(true);
+      setSigIsDefault(false);
+      return;
+    }
+    setSigAccountId(acc.id);
+    setSigDisplayName(acc.display_name || '');
+    setSigHtml(acc.signature_html || '');
+    setSigComposeEnabled(acc.signature_enabled_compose !== false);
+    setSigReplyEnabled(acc.signature_enabled_reply_forward !== false);
+    setSigIsDefault(Boolean(acc.is_default_account));
+  };
+
+  const syncAccountToAccountForm = (acc: MailAccount | undefined) => {
+    if (!acc) {
+      setAccountForm(EMPTY_ACCOUNT_FORM);
+      return;
+    }
+    setAccountForm({
+      id: acc.id,
+      display_name: acc.display_name || '',
+      email_address: acc.email_address || '',
+      username: acc.username || acc.email_address || '',
+      password: '',
+      imap_host: acc.imap_host || 'mail.mkadvocates.ug',
+      imap_port: acc.imap_port || 993,
+      imap_secure: acc.imap_secure !== false,
+      smtp_host: acc.smtp_host || acc.imap_host || 'mail.mkadvocates.ug',
+      smtp_port: acc.smtp_port || 465,
+      smtp_secure: acc.smtp_secure !== false,
+      sync_window_days: acc.sync_window_days || 90,
+      is_default_account: Boolean(acc.is_default_account),
+    });
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setDrawerNotice(null);
+    setTestResult(null);
+    setShowLinkInput(false);
+    setTab(accounts.length === 0 ? 'accounts' : initialTab);
+
+    const preferred =
+      accounts.find((a) => a.id === activeAccountId) ||
+      accounts.find((a) => a.is_default_account) ||
+      accounts[0];
+    syncAccountToSignatureForm(preferred);
+    syncAccountToAccountForm(preferred);
+
+    if (preferred?.id) {
+      void MailService.getSettings(preferred.id)
+        .then((res) => {
+          const fresh = res.accounts.find((a) => a.id === preferred.id) || res.accounts[0];
+          if (fresh) syncAccountToSignatureForm(fresh);
+        })
+        .catch(() => null);
+    }
+  }, [isOpen, initialTab, activeAccountId, accounts]);
+
+  // Keep contentEditable visual surface hydrated when switching account or editor mode
+  useEffect(() => {
+    if (!isOpen || tab !== 'signature' || editorMode !== 'visual') return;
+    const el = visualEditorRef.current;
+    if (!el) return;
+    const safe = sanitizeEmailHtmlClient(sigHtml);
+    if (el.innerHTML !== safe) {
+      el.innerHTML = safe;
+    }
+  }, [isOpen, tab, editorMode, sigAccountId]);
+
+  if (!isOpen) return null;
+
+  const selectedSigAccount = accounts.find((a) => a.id === sigAccountId) || accounts[0] || null;
+
+  const handleSelectSignatureAccount = (nextId: string) => {
+    const found = accounts.find((a) => a.id === nextId);
+    setDrawerNotice(null);
+    syncAccountToSignatureForm(found);
+    if (visualEditorRef.current && found) {
+      visualEditorRef.current.innerHTML = sanitizeEmailHtmlClient(found.signature_html || '');
+    }
+  };
+
+  const applyVisualCommand = (command: string, value?: string) => {
+    if (editorMode !== 'visual' || !visualEditorRef.current) return;
+    visualEditorRef.current.focus();
+    try {
+      document.execCommand(command, false, value);
+      const updated = sanitizeEmailHtmlClient(visualEditorRef.current.innerHTML);
+      setSigHtml(updated);
+    } catch {
+      // fallback ignored
+    }
+  };
+
+  const handleInsertLink = () => {
+    const cleanUrl = linkUrl.trim();
+    if (!cleanUrl || !/^(https?:\/\/|mailto:)/i.test(cleanUrl)) {
+      setDrawerNotice({
+        type: 'error',
+        text: 'Link URL must start with https://, http://, or mailto:.',
+      });
+      return;
+    }
+    const safeHref = cleanUrl.replace(/"/g, '&quot;');
+    const safeLabel = (linkText.trim() || cleanUrl).replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const anchorHtml = `<a href="${safeHref}" style="color: #0070F2;">${safeLabel}</a>`;
+    if (editorMode === 'visual' && visualEditorRef.current) {
+      visualEditorRef.current.focus();
+      try {
+        document.execCommand('insertHTML', false, anchorHtml);
+        setSigHtml(sanitizeEmailHtmlClient(visualEditorRef.current.innerHTML));
+      } catch {
+        const next = `${sigHtml}${anchorHtml}`;
+        setSigHtml(next);
+        visualEditorRef.current.innerHTML = sanitizeEmailHtmlClient(next);
+      }
+    } else {
+      setSigHtml((prev) => `${prev}${anchorHtml}`);
+    }
+    setShowLinkInput(false);
+    setLinkUrl('https://');
+    setLinkText('');
+  };
+
+  const handleInsertDivider = () => {
+    const dividerHtml = '<hr style="border: none; border-top: 1px solid #cbd5e1; margin: 8px 0;" />';
+    if (editorMode === 'visual' && visualEditorRef.current) {
+      visualEditorRef.current.focus();
+      try {
+        document.execCommand('insertHTML', false, dividerHtml);
+        setSigHtml(sanitizeEmailHtmlClient(visualEditorRef.current.innerHTML));
+      } catch {
+        const next = `${sigHtml}\n${dividerHtml}`;
+        setSigHtml(next);
+        visualEditorRef.current.innerHTML = sanitizeEmailHtmlClient(next);
+      }
+    } else {
+      setSigHtml((prev) => `${prev}\n${dividerHtml}`);
+    }
+  };
+
+  const handleApplyFirmTemplate = () => {
+    const tpl = buildFirmTemplateHtml(
+      sigDisplayName || selectedSigAccount?.display_name || 'Super Admin',
+      selectedSigAccount?.email_address || 'info@mkadvocates.ug'
+    );
+    setSigHtml(tpl);
+    if (visualEditorRef.current) {
+      visualEditorRef.current.innerHTML = sanitizeEmailHtmlClient(tpl);
+    }
+    setDrawerNotice(null);
+  };
+
+  const handleSaveSignature = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sigAccountId) {
+      setDrawerNotice({ type: 'error', text: 'Connect a cPanel mailbox first before saving a signature.' });
+      return;
+    }
+    setSavingSignature(true);
+    setDrawerNotice(null);
+    try {
+      const cleanedHtml = sanitizeEmailHtmlClient(sigHtml);
+      const res = await MailService.saveSettings({
+        accountId: sigAccountId,
+        display_name: sigDisplayName.trim() || undefined,
+        signature_html: cleanedHtml,
+        signature_text: htmlToPlainText(cleanedHtml),
+        signature_enabled_compose: sigComposeEnabled,
+        signature_enabled_reply_forward: sigReplyEnabled,
+        is_default_account: sigIsDefault,
+      });
+      onAccountsUpdated(res.accounts, res.account.id);
+      setDrawerNotice({
+        type: 'success',
+        text: `Saved e-signature & preferences for ${res.account.email_address}.`,
+      });
+      onNotify({
+        type: 'success',
+        text: `Updated mail signature for ${res.account.email_address}.`,
+      });
+    } catch (err: any) {
+      setDrawerNotice({ type: 'error', text: err?.message || 'Failed to save signature settings.' });
+    } finally {
+      setSavingSignature(false);
+    }
+  };
+
+  const handleSaveAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingAccount(true);
+    setTestResult(null);
+    setDrawerNotice(null);
+    try {
+      const saved = await MailService.saveAccount({
+        id: accountForm.id,
+        display_name: accountForm.display_name.trim() || accountForm.email_address.trim(),
+        email_address: accountForm.email_address.trim(),
+        username: accountForm.username.trim() || accountForm.email_address.trim(),
+        password: accountForm.password || undefined,
+        imap_host: accountForm.imap_host.trim(),
+        imap_port: Number(accountForm.imap_port) || 993,
+        imap_secure: accountForm.imap_secure,
+        smtp_host: accountForm.smtp_host.trim() || accountForm.imap_host.trim(),
+        smtp_port: Number(accountForm.smtp_port) || 465,
+        smtp_secure: accountForm.smtp_secure,
+        sync_window_days: Number(accountForm.sync_window_days) || 90,
+        is_default_account: accountForm.is_default_account,
+      });
+      const updatedList = await MailService.listAccounts();
+      onAccountsUpdated(updatedList, saved.id);
+      setAccountForm((prev) => ({ ...prev, id: saved.id, password: '' }));
+      setDrawerNotice({
+        type: 'success',
+        text: `Saved cPanel mailbox ${saved.email_address}. Password encrypted server-side.`,
+      });
+      onNotify({
+        type: 'success',
+        text: `Connected cPanel mailbox ${saved.email_address}.`,
+      });
+    } catch (err: any) {
+      setDrawerNotice({ type: 'error', text: err?.message || 'Failed to save cPanel mailbox.' });
+    } finally {
+      setSavingAccount(false);
+    }
+  };
+
+  const handleTestAccount = async () => {
+    if (!accountForm.id) {
+      setDrawerNotice({ type: 'error', text: 'Save the mailbox first, then test IMAP & SMTP.' });
+      return;
+    }
+    setTestingAccount(true);
+    setTestResult(null);
+    setDrawerNotice(null);
+    try {
+      const res = await MailService.testAccount(accountForm.id);
+      setTestResult({ imap: res.imap, smtp: res.smtp });
+    } catch (err: any) {
+      setDrawerNotice({ type: 'error', text: err?.message || 'Connection test failed.' });
+    } finally {
+      setTestingAccount(false);
+    }
+  };
+
+  const handleDeleteAccount = async (id: string) => {
+    setDeletingAccount(true);
+    setDrawerNotice(null);
+    try {
+      await MailService.deleteAccount(id);
+      const refreshed = await MailService.listAccounts();
+      onAccountsUpdated(refreshed, refreshed[0]?.id || '');
+      if (refreshed[0]) {
+        syncAccountToAccountForm(refreshed[0]);
+        syncAccountToSignatureForm(refreshed[0]);
+      } else {
+        setAccountForm(EMPTY_ACCOUNT_FORM);
+        syncAccountToSignatureForm(undefined);
+      }
+      onNotify({ type: 'success', text: 'cPanel mailbox disconnected.' });
+    } catch (err: any) {
+      setDrawerNotice({ type: 'error', text: err?.message || 'Failed to disconnect mailbox.' });
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[1px] flex justify-end"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Mail Settings and E-Signature"
+    >
+      <div className="w-full max-w-2xl h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+        {/* Drawer Header */}
+        <div className="px-5 py-4 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Mail Settings &amp; E-Signature
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Configure per-mailbox signatures, default sending preferences, and cPanel IMAP / SMTP connections.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            aria-label="Close mail settings"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Segmented Tab Switch */}
+        <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-3 shrink-0">
+          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => {
+                setTab('signature');
+                setDrawerNotice(null);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === 'signature'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <PenLine className="w-3.5 h-3.5" />
+              <span>E-Signature</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('accounts');
+                setDrawerNotice(null);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === 'accounts'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Server className="w-3.5 h-3.5" />
+              <span>cPanel Accounts ({accounts.length})</span>
+            </button>
+          </div>
+
+          <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#0070F2]" />
+            <span>Passwords never leave server</span>
+          </span>
+        </div>
+
+        {/* Inline Notice */}
+        {drawerNotice && (
+          <div
+            className={`px-5 py-2.5 border-b text-xs flex items-center justify-between gap-2 shrink-0 ${
+              drawerNotice.type === 'error'
+                ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300'
+                : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {drawerNotice.type === 'error' ? (
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{drawerNotice.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDrawerNotice(null)}
+              className="p-0.5 hover:opacity-75 cursor-pointer"
+              aria-label="Dismiss notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Drawer Body */}
+        <div className="flex-1 overflow-y-auto px-5 py-5">
+          {tab === 'signature' ? (
+            accounts.length === 0 ? (
+              <div className="py-12 text-center space-y-3">
+                <PenLine className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
+                <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                  Connect a cPanel Mailbox First
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+                  Add your cPanel IMAP/SMTP account to configure per-mailbox HTML signatures and default auto-insert preferences.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setTab('accounts')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add cPanel Mailbox</span>
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleSaveSignature} className="space-y-5">
+                {/* Per-Account Selector */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="sig-account-select"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Mailbox Account
+                    </label>
+                    <select
+                      id="sig-account-select"
+                      value={sigAccountId}
+                      onChange={(e) => handleSelectSignatureAccount(e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                    >
+                      {accounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.email_address}
+                          {acc.is_default_account ? ' (Default)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="sig-display-name"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Sender Display Name
+                    </label>
+                    <input
+                      id="sig-display-name"
+                      type="text"
+                      value={sigDisplayName}
+                      onChange={(e) => setSigDisplayName(e.target.value)}
+                      placeholder="e.g. MK Advocates Chambers"
+                      className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                    />
+                  </div>
+                </div>
+
+                {/* Behavior Toggles */}
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-200 dark:divide-slate-800">
+                  <label className="flex items-center justify-between gap-3 px-3.5 py-2.5 cursor-pointer">
+                    <div>
+                      <p className="text-xs font-medium text-slate-800 dark:text-slate-100">
+                        Insert automatically on new emails
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Pre-populates this signature whenever you compose a new message from this mailbox.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={sigComposeEnabled}
+                      onChange={(e) => setSigComposeEnabled(e.target.checked)}
+                      className="w-4 h-4 accent-[#0070F2] rounded cursor-pointer shrink-0"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 px-3.5 py-2.5 cursor-pointer">
+                    <div>
+                      <p className="text-xs font-medium text-slate-800 dark:text-slate-100">
+                        Insert automatically on replies &amp; forwards
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Appends this signature above quoted correspondence when replying or forwarding.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={sigReplyEnabled}
+                      onChange={(e) => setSigReplyEnabled(e.target.checked)}
+                      className="w-4 h-4 accent-[#0070F2] rounded cursor-pointer shrink-0"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 px-3.5 py-2.5 cursor-pointer">
+                    <div>
+                      <p className="text-xs font-medium text-slate-800 dark:text-slate-100">
+                        Set as default sending mailbox
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Pre-selects this cPanel account whenever you open a new composer.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={sigIsDefault}
+                      onChange={(e) => setSigIsDefault(e.target.checked)}
+                      className="w-4 h-4 accent-[#0070F2] rounded cursor-pointer shrink-0"
+                    />
+                  </label>
+                </div>
+
+                {/* Rich-Text / HTML Editor */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      E-Signature Content
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleApplyFirmTemplate}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                      >
+                        <Sparkles className="w-3 h-3 text-[#0070F2]" />
+                        <span>Insert Firm Template</span>
+                      </button>
+
+                      <div className="inline-flex items-center p-0.5 rounded-md bg-slate-100 dark:bg-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => setEditorMode('visual')}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                            editorMode === 'visual'
+                              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>Visual</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditorMode('html')}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                            editorMode === 'html'
+                              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          <Code2 className="w-3 h-3" />
+                          <span>HTML</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Formatting Toolbar */}
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-950">
+                    <div className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={editorMode !== 'visual'}
+                        onClick={() => applyVisualCommand('bold')}
+                        className="p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40 text-slate-700 dark:text-slate-200 cursor-pointer"
+                        title="Bold"
+                        aria-label="Bold"
+                      >
+                        <Bold className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={editorMode !== 'visual'}
+                        onClick={() => applyVisualCommand('italic')}
+                        className="p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40 text-slate-700 dark:text-slate-200 cursor-pointer"
+                        title="Italic"
+                        aria-label="Italic"
+                      >
+                        <Italic className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={editorMode !== 'visual'}
+                        onClick={() => applyVisualCommand('underline')}
+                        className="p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40 text-slate-700 dark:text-slate-200 cursor-pointer"
+                        title="Underline"
+                        aria-label="Underline"
+                      >
+                        <Underline className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-1" aria-hidden="true" />
+                      <button
+                        type="button"
+                        onClick={() => setShowLinkInput((v) => !v)}
+                        className={`p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer ${
+                          showLinkInput ? 'bg-blue-50 dark:bg-blue-950/40 text-[#0070F2]' : ''
+                        }`}
+                        title="Insert link"
+                        aria-label="Insert link"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleInsertDivider}
+                        className="p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                        title="Insert horizontal divider"
+                        aria-label="Insert horizontal divider"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <div className="flex-1" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSigHtml('');
+                          if (visualEditorRef.current) visualEditorRef.current.innerHTML = '';
+                        }}
+                        className="text-[11px] font-medium text-slate-500 hover:text-rose-600 px-2 py-1 rounded cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </div>
+
+                    {showLinkInput && (
+                      <div className="px-3 py-2 bg-slate-50/70 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={linkText}
+                          onChange={(e) => setLinkText(e.target.value)}
+                          placeholder="Display text"
+                          className="flex-1 min-w-[120px] px-2.5 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                        />
+                        <input
+                          type="text"
+                          value={linkUrl}
+                          onChange={(e) => setLinkUrl(e.target.value)}
+                          placeholder="https://mkadvocates.ug or mailto:..."
+                          className="flex-1 min-w-[160px] px-2.5 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleInsertLink}
+                          className="px-2.5 py-1 rounded bg-[#0070F2] text-white text-xs font-medium hover:bg-[#0057D2] cursor-pointer"
+                        >
+                          Insert
+                        </button>
+                      </div>
+                    )}
+
+                    {editorMode === 'visual' ? (
+                      <div
+                        ref={visualEditorRef}
+                        contentEditable
+                        suppressContentEditableWarning
+                        onInput={(e) => {
+                          const raw = (e.currentTarget as HTMLDivElement).innerHTML;
+                          setSigHtml(sanitizeEmailHtmlClient(raw));
+                        }}
+                        className="min-h-[150px] max-h-[260px] overflow-y-auto p-3.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none"
+                        aria-label="Rich-text e-signature editor"
+                      />
+                    ) : (
+                      <textarea
+                        value={sigHtml}
+                        onChange={(e) => setSigHtml(e.target.value)}
+                        rows={8}
+                        placeholder="<p><strong>Name</strong><br/>M/S Muhumuza, Kiiza &amp; Co. Advocates</p>"
+                        className="w-full p-3.5 text-xs font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none resize-y min-h-[150px]"
+                        aria-label="HTML e-signature source"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* Live Sandboxed Preview */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">
+                      Live Preview
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Sanitized recipient view
+                    </span>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+                    {sigHtml.trim() ? (
+                      <iframe
+                        title="E-signature live preview"
+                        sandbox="allow-popups allow-popups-to-escape-sandbox"
+                        srcDoc={buildSandboxedEmailDocument(sigHtml, isDark)}
+                        className="w-full h-[155px] border-0 bg-transparent"
+                      />
+                    ) : (
+                      <p className="text-xs text-slate-400 py-6 text-center">
+                        Your formatted signature preview will appear here.
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Save Button */}
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingSignature}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    {savingSignature ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" />
+                    )}
+                    <span>{savingSignature ? 'Saving...' : 'Save E-Signature'}</span>
+                  </button>
+                </div>
+              </form>
+            )
+          ) : (
+            /* cPanel Accounts Tab */
+            <div className="space-y-5">
+              {/* Connected Accounts Selector */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {accounts.map((acc) => {
+                    const isSelected = accountForm.id === acc.id;
+                    return (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onClick={() => {
+                          syncAccountToAccountForm(acc);
+                          setTestResult(null);
+                          setDrawerNotice(null);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'border-[#0070F2] bg-blue-50 dark:bg-blue-950/40 text-[#0057D2] dark:text-blue-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {acc.is_default_account && <Star className="w-3 h-3 text-amber-500 fill-amber-400" />}
+                        <span>{acc.email_address}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountForm({ ...EMPTY_ACCOUNT_FORM, is_default_account: accounts.length === 0 });
+                    setTestResult(null);
+                    setDrawerNotice(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs font-medium text-[#0070F2] dark:text-blue-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Mailbox</span>
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveAccount} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Display Name
+                    </label>
+                    <input
+                      type="text"
+                      value={accountForm.display_name}
+                      onChange={(e) => setAccountForm((p) => ({ ...p, display_name: e.target.value }))}
+                      placeholder="e.g. MK Advocates Chambers"
+                      className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      cPanel Email Address *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={accountForm.email_address}
+                      onChange={(e) =>
+                        setAccountForm((p) => ({
+                          ...p,
+                          email_address: e.target.value,
+                          username: p.username || e.target.value,
+                        }))
+                      }
+                      placeholder="info@mkadvocates.ug"
+                      className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Login Username *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={accountForm.username}
+                      onChange={(e) => setAccountForm((p) => ({ ...p, username: e.target.value }))}
+                      placeholder="info@mkadvocates.ug"
+                      className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Mailbox Password {accountForm.id ? '(blank keeps saved)' : '*'}
+                    </label>
+                    <input
+                      type="password"
+                      required={!accountForm.id}
+                      value={accountForm.password}
+                      onChange={(e) => setAccountForm((p) => ({ ...p, password: e.target.value }))}
+                      placeholder={accountForm.id ? '•••••••• (encrypted on server)' : 'Enter cPanel email password'}
+                      className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                    />
+                  </div>
+                </div>
+
+                {/* IMAP / SMTP */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="space-y-2.5">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      Incoming Mail (IMAP)
+                    </p>
+                    <input
+                      type="text"
+                      required
+                      value={accountForm.imap_host}
+                      onChange={(e) => setAccountForm((p) => ({ ...p, imap_host: e.target.value }))}
+                      placeholder="mail.mkadvocates.ug"
+                      className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={accountForm.imap_port}
+                        onChange={(e) =>
+                          setAccountForm((p) => ({ ...p, imap_port: Number(e.target.value) || 993 }))
+                        }
+                        className="w-24 px-3 py-1.5 text-xs tabular-nums rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                        aria-label="IMAP port"
+                      />
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={accountForm.imap_secure}
+                          onChange={(e) => setAccountForm((p) => ({ ...p, imap_secure: e.target.checked }))}
+                          className="accent-[#0070F2]"
+                        />
+                        <span>SSL / TLS</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      Outgoing Mail (SMTP)
+                    </p>
+                    <input
+                      type="text"
+                      required
+                      value={accountForm.smtp_host}
+                      onChange={(e) => setAccountForm((p) => ({ ...p, smtp_host: e.target.value }))}
+                      placeholder="mail.mkadvocates.ug"
+                      className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={accountForm.smtp_port}
+                        onChange={(e) =>
+                          setAccountForm((p) => ({ ...p, smtp_port: Number(e.target.value) || 465 }))
+                        }
+                        className="w-24 px-3 py-1.5 text-xs tabular-nums rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                        aria-label="SMTP port"
+                      />
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={accountForm.smtp_secure}
+                          onChange={(e) => setAccountForm((p) => ({ ...p, smtp_secure: e.target.checked }))}
+                          className="accent-[#0070F2]"
+                        />
+                        <span>SSL / TLS</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Initial Sync Window */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div>
+                    <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                      Initial Sync Window (Days)
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Fetches the most recent 90 days first; older history loads in chunks on demand.
+                    </p>
+                  </div>
+                  <input
+                    type="number"
+                    min={7}
+                    max={365}
+                    value={accountForm.sync_window_days}
+                    onChange={(e) =>
+                      setAccountForm((p) => ({ ...p, sync_window_days: Number(e.target.value) || 90 }))
+                    }
+                    className="w-24 px-3 py-1.5 text-xs tabular-nums rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                    aria-label="Initial sync window in days"
+                  />
+                </div>
+
+                {/* Live Connection Test Result */}
+                {testResult && (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 space-y-1.5 text-xs">
+                    <div className="flex items-center gap-2">
+                      {testResult.imap.ok ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      )}
+                      <span className="font-medium text-slate-800 dark:text-slate-100">
+                        IMAP: {testResult.imap.ok ? 'Connected' : testResult.imap.error || 'Failed'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {testResult.smtp.ok ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      )}
+                      <span className="font-medium text-slate-800 dark:text-slate-100">
+                        SMTP: {testResult.smtp.ok ? 'Verified' : testResult.smtp.error || 'Failed'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    {accountForm.id && (
+                      <button
+                        type="button"
+                        disabled={deletingAccount}
+                        onClick={() => void handleDeleteAccount(accountForm.id!)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Disconnect Mailbox</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {accountForm.id && (
+                      <button
+                        type="button"
+                        onClick={handleTestAccount}
+                        disabled={testingAccount}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        {testingAccount && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>Test IMAP &amp; SMTP</span>
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={savingAccount}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      {savingAccount && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{savingAccount ? 'Saving...' : 'Save Mailbox'}</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

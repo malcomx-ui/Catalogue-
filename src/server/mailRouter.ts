@@ -49,6 +49,11 @@ export interface MailAccountRecord {
   oldest_synced_date?: string;
   last_synced_at?: string;
   is_active: boolean;
+  signature_html?: string;
+  signature_text?: string;
+  signature_enabled_compose?: boolean;
+  signature_enabled_reply_forward?: boolean;
+  is_default_account?: boolean;
   created?: string;
   updated?: string;
 }
@@ -57,7 +62,7 @@ export interface EmailMessageRecord {
   id: string;
   account_id: string;
   owner_user_id: string;
-  folder: 'inbox' | 'sent' | 'drafts' | 'archive' | 'trash';
+  folder: 'inbox' | 'sent' | 'drafts' | 'scheduled' | 'archive' | 'trash';
   remote_folder?: string;
   imap_uid?: number;
   message_id: string;
@@ -76,8 +81,12 @@ export interface EmailMessageRecord {
   date_sent: string;
   is_read: boolean;
   is_starred: boolean;
+  is_flagged?: boolean;
   is_archived: boolean;
   is_trashed: boolean;
+  snoozed_until?: string;
+  scheduled_send_at?: string;
+  schedule_status?: '' | 'scheduled' | 'sent' | 'cancelled' | 'failed';
   has_attachments: boolean;
   attachments_json?: MailAttachmentMeta[];
   linked_case_id?: string;
@@ -85,6 +94,7 @@ export interface EmailMessageRecord {
   linked_mortgage_id?: string;
   linked_mortgage_collection?: 'ftb_mortgages' | 'opb_mortgages' | 'centenary_mortgage_cases' | '';
   linked_mortgage_label?: string;
+  thread_count?: number;
   created?: string;
   updated?: string;
 }
@@ -265,6 +275,30 @@ function sanitizeEmailHtmlServer(rawHtml: string): string {
     .slice(0, 350000);
 }
 
+function sanitizeSignatureHtmlServer(rawHtml: string): string {
+  const html = sanitizeEmailHtmlServer(rawHtml)
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<link[^>]*>/gi, '')
+    .replace(/expression\s*\([^)]*\)/gi, '')
+    .slice(0, 24000);
+  return html.trim();
+}
+
+function stripHtmlToPlainText(rawHtml: string): string {
+  return String(rawHtml || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function normalizeMessageId(raw?: string | null): string {
   return String(raw || '')
     .trim()
@@ -367,6 +401,11 @@ const MAIL_ACCOUNTS_FIELDS = [
   { name: 'oldest_synced_date', type: 'text', required: false },
   { name: 'last_synced_at', type: 'text', required: false },
   { name: 'is_active', type: 'bool', required: false },
+  { name: 'signature_html', type: 'text', required: false },
+  { name: 'signature_text', type: 'text', required: false },
+  { name: 'signature_enabled_compose', type: 'bool', required: false },
+  { name: 'signature_enabled_reply_forward', type: 'bool', required: false },
+  { name: 'is_default_account', type: 'bool', required: false },
 ];
 
 const EMAIL_MESSAGES_FIELDS = [
@@ -391,8 +430,12 @@ const EMAIL_MESSAGES_FIELDS = [
   { name: 'date_sent', type: 'text', required: false },
   { name: 'is_read', type: 'bool', required: false },
   { name: 'is_starred', type: 'bool', required: false },
+  { name: 'is_flagged', type: 'bool', required: false },
   { name: 'is_archived', type: 'bool', required: false },
   { name: 'is_trashed', type: 'bool', required: false },
+  { name: 'snoozed_until', type: 'text', required: false },
+  { name: 'scheduled_send_at', type: 'text', required: false },
+  { name: 'schedule_status', type: 'text', required: false },
   { name: 'has_attachments', type: 'bool', required: false },
   { name: 'attachments_json', type: 'json', required: false },
   { name: 'linked_case_id', type: 'text', required: false },
@@ -684,6 +727,15 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       oldest_synced_date: String(raw?.oldest_synced_date || '').trim() || undefined,
       last_synced_at: String(raw?.last_synced_at || '').trim() || undefined,
       is_active: raw?.is_active !== false,
+      signature_html: sanitizeSignatureHtmlServer(String(raw?.signature_html || '')),
+      signature_text: String(raw?.signature_text || '').slice(0, 12000),
+      signature_enabled_compose:
+        typeof raw?.signature_enabled_compose === 'boolean' ? raw.signature_enabled_compose : true,
+      signature_enabled_reply_forward:
+        typeof raw?.signature_enabled_reply_forward === 'boolean'
+          ? raw.signature_enabled_reply_forward
+          : true,
+      is_default_account: Boolean(raw?.is_default_account),
       created: String(raw?.created || ''),
       updated: String(raw?.updated || ''),
     };
@@ -705,10 +757,20 @@ export function createMailRouter(deps: MailRouterDeps): Router {
     const folder: EmailMessageRecord['folder'] =
       folderRaw === 'sent' ||
       folderRaw === 'drafts' ||
+      folderRaw === 'scheduled' ||
       folderRaw === 'archive' ||
       folderRaw === 'trash'
         ? folderRaw
         : 'inbox';
+
+    const scheduleStatusRaw = String(raw?.schedule_status || '').trim().toLowerCase();
+    const scheduleStatus: EmailMessageRecord['schedule_status'] =
+      scheduleStatusRaw === 'scheduled' ||
+      scheduleStatusRaw === 'sent' ||
+      scheduleStatusRaw === 'cancelled' ||
+      scheduleStatusRaw === 'failed'
+        ? scheduleStatusRaw
+        : '';
 
     return {
       id: String(raw?.id || ''),
@@ -733,8 +795,12 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       date_sent: String(raw?.date_sent || raw?.created || new Date().toISOString()),
       is_read: Boolean(raw?.is_read),
       is_starred: Boolean(raw?.is_starred),
+      is_flagged: Boolean(raw?.is_flagged),
       is_archived: Boolean(raw?.is_archived || folder === 'archive'),
       is_trashed: Boolean(raw?.is_trashed || folder === 'trash'),
+      snoozed_until: String(raw?.snoozed_until || '').trim() || undefined,
+      scheduled_send_at: String(raw?.scheduled_send_at || '').trim() || undefined,
+      schedule_status: scheduleStatus,
       has_attachments: Boolean(raw?.has_attachments || attachments.length > 0),
       attachments_json: attachments,
       linked_case_id: String(raw?.linked_case_id || '').trim() || undefined,
@@ -1212,6 +1278,26 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         oldest_synced_date: existingById?.oldest_synced_date,
         last_synced_at: existingById?.last_synced_at,
         is_active: true,
+        signature_html:
+          body.signature_html !== undefined
+            ? sanitizeSignatureHtmlServer(String(body.signature_html || ''))
+            : existingById?.signature_html || '',
+        signature_text:
+          body.signature_text !== undefined
+            ? String(body.signature_text || '').slice(0, 12000)
+            : existingById?.signature_text || '',
+        signature_enabled_compose:
+          typeof body.signature_enabled_compose === 'boolean'
+            ? body.signature_enabled_compose
+            : existingById?.signature_enabled_compose ?? true,
+        signature_enabled_reply_forward:
+          typeof body.signature_enabled_reply_forward === 'boolean'
+            ? body.signature_enabled_reply_forward
+            : existingById?.signature_enabled_reply_forward ?? true,
+        is_default_account:
+          typeof body.is_default_account === 'boolean'
+            ? body.is_default_account
+            : existingById?.is_default_account ?? existingAccounts.length === 0,
       });
 
       return res.json({
@@ -1222,6 +1308,125 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       return res.status(500).json({ success: false, error: err?.message || 'Failed to save mail account.' });
     }
   });
+
+  // 2b. GET /api/mail/settings (Per-account e-signature & preferences, redacted — never exposes passwords)
+  router.get('/settings', async (req: Request, res: Response) => {
+    try {
+      const storageToken = await getStorageToken((req as any).mailCallerToken);
+      const suToken = await deps.getPbSuperuserToken({ timeoutMs: 4000 });
+      if (suToken) {
+        await bootstrapMailCollections(deps.pbRequest, suToken, { timeoutMs: 4000 }).catch(() => null);
+      }
+      const { items } = await listAllAccounts(storageToken);
+      const requestedAccountId = String(req.query.accountId || '').trim();
+      const defaultAccount =
+        items.find((a) => a.is_default_account) || items[0] || null;
+      const activeAccount =
+        (requestedAccountId ? items.find((a) => a.id === requestedAccountId) : null) ||
+        defaultAccount;
+
+      return res.json({
+        success: true,
+        defaultAccountId: defaultAccount?.id || '',
+        activeAccountId: activeAccount?.id || '',
+        accounts: items.map(redactMailAccount),
+        settings: activeAccount
+          ? {
+              accountId: activeAccount.id,
+              email_address: activeAccount.email_address,
+              display_name: activeAccount.display_name,
+              signature_html: activeAccount.signature_html || '',
+              signature_text: activeAccount.signature_text || '',
+              signature_enabled_compose: activeAccount.signature_enabled_compose !== false,
+              signature_enabled_reply_forward: activeAccount.signature_enabled_reply_forward !== false,
+              is_default_account: Boolean(activeAccount.is_default_account),
+            }
+          : null,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to load mail settings.' });
+    }
+  });
+
+  // 2c. PUT/PATCH /api/mail/settings (Persist e-signature & preferences on mail_accounts without touching passwords)
+  const handleSaveMailSettings = async (req: Request, res: Response) => {
+    try {
+      const storageToken = await getStorageToken((req as any).mailCallerToken);
+      const suToken = await deps.getPbSuperuserToken({ timeoutMs: 4000 });
+      if (suToken) {
+        await bootstrapMailCollections(deps.pbRequest, suToken, { timeoutMs: 4000 }).catch(() => null);
+      }
+
+      const body = req.body || {};
+      const { items: accounts } = await listAllAccounts(storageToken);
+      const accountId = String(body.accountId || body.id || '').trim();
+      const target = accountId
+        ? accounts.find((a) => a.id === accountId)
+        : accounts.find((a) => a.is_default_account) || accounts[0];
+
+      if (!target) {
+        return res.status(404).json({
+          success: false,
+          error: 'Connect a cPanel email account first before saving e-signature settings.',
+        });
+      }
+
+      const cleanSigHtml =
+        body.signature_html !== undefined
+          ? sanitizeSignatureHtmlServer(String(body.signature_html || ''))
+          : target.signature_html || '';
+      const cleanSigText =
+        body.signature_text !== undefined && String(body.signature_text || '').trim()
+          ? String(body.signature_text || '').slice(0, 12000)
+          : stripHtmlToPlainText(cleanSigHtml).slice(0, 12000);
+
+      const markAsDefault =
+        typeof body.is_default_account === 'boolean'
+          ? body.is_default_account
+          : Boolean(target.is_default_account);
+
+      if (markAsDefault) {
+        for (const other of accounts) {
+          if (other.id !== target.id && other.is_default_account) {
+            await saveAccountRecord(storageToken, {
+              ...other,
+              is_default_account: false,
+            }).catch(() => null);
+          }
+        }
+      }
+
+      const updated = await saveAccountRecord(storageToken, {
+        ...target,
+        display_name:
+          typeof body.display_name === 'string' && body.display_name.trim()
+            ? body.display_name.trim().slice(0, 120)
+            : target.display_name,
+        signature_html: cleanSigHtml,
+        signature_text: cleanSigText,
+        signature_enabled_compose:
+          typeof body.signature_enabled_compose === 'boolean'
+            ? body.signature_enabled_compose
+            : target.signature_enabled_compose !== false,
+        signature_enabled_reply_forward:
+          typeof body.signature_enabled_reply_forward === 'boolean'
+            ? body.signature_enabled_reply_forward
+            : target.signature_enabled_reply_forward !== false,
+        is_default_account: markAsDefault,
+      });
+
+      const refreshed = (await listAllAccounts(storageToken)).items;
+      return res.json({
+        success: true,
+        account: redactMailAccount(updated),
+        accounts: refreshed.map(redactMailAccount),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to save mail settings.' });
+    }
+  };
+  router.put('/settings', handleSaveMailSettings);
+  router.patch('/settings', handleSaveMailSettings);
 
   // 3. POST /api/mail/accounts/:id/test (verify live IMAP + SMTP)
   router.post('/accounts/:id/test', async (req: Request, res: Response) => {
@@ -1529,23 +1734,46 @@ export function createMailRouter(deps: MailRouterDeps): Router {
     }
   });
 
-  // 7. GET /api/mail/messages (list, search, folder counts, paginated)
+  // 7. GET /api/mail/messages (list, Lark smart views, search operators, thread counts, paginated)
   router.get('/messages', async (req: Request, res: Response) => {
     try {
       const storageToken = await getStorageToken((req as any).mailCallerToken);
       const accountId = String(req.query.accountId || '').trim() || undefined;
       const folderParam = String(req.query.folder || 'inbox').trim().toLowerCase();
-      const q = String(req.query.q || '').trim().toLowerCase();
+      const viewParam = String(req.query.view || '').trim().toLowerCase();
+      const activeFilter = viewParam || folderParam;
+      const rawQ = String(req.query.q || '').trim();
       const page = Math.max(1, Number(req.query.page) || 1);
       const perPage = Math.min(100, Math.max(10, Number(req.query.perPage) || 40));
 
       const { items: allMsgs } = await listMessagesForAccount(storageToken, accountId);
+      const nowMs = Date.now();
 
-      // Compute folder counts across the active account
+      const isActiveSnoozed = (m: EmailMessageRecord) => {
+        if (!m.snoozed_until) return false;
+        const ts = Date.parse(m.snoozed_until);
+        return Number.isFinite(ts) && ts > nowMs;
+      };
+
+      // Build thread_count lookup across non-trashed account messages
+      const threadCountMap = new Map<string, number>();
+      for (const m of allMsgs) {
+        if (m.is_trashed || m.folder === 'trash') continue;
+        const tid = m.thread_id || m.id;
+        threadCountMap.set(tid, (threadCountMap.get(tid) || 0) + 1);
+      }
+
+      // Compute folder & smart-view counts across the active account
       const counts = {
         inbox: 0,
         inboxUnread: 0,
+        unread: 0,
         starred: 0,
+        flagged: 0,
+        attachments: 0,
+        linked: 0,
+        snoozed: 0,
+        scheduled: 0,
         sent: 0,
         drafts: 0,
         archive: 0,
@@ -1557,8 +1785,17 @@ export function createMailRouter(deps: MailRouterDeps): Router {
           continue;
         }
         if (m.is_starred) counts.starred += 1;
+        if (m.is_flagged) counts.flagged += 1;
+        if (m.has_attachments) counts.attachments += 1;
+        if (m.linked_case_id || m.linked_mortgage_id) counts.linked += 1;
+        if (isActiveSnoozed(m)) counts.snoozed += 1;
+        if (!m.is_read && m.folder !== 'sent' && m.folder !== 'drafts' && m.folder !== 'scheduled') {
+          counts.unread += 1;
+        }
         if (m.folder === 'drafts') {
           counts.drafts += 1;
+        } else if (m.folder === 'scheduled' || m.schedule_status === 'scheduled') {
+          counts.scheduled += 1;
         } else if (m.folder === 'sent') {
           counts.sent += 1;
         } else if (m.is_archived || m.folder === 'archive') {
@@ -1570,19 +1807,71 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       }
 
       let filtered = allMsgs.filter((m) => {
-        if (folderParam === 'trash') return m.is_trashed || m.folder === 'trash';
+        if (activeFilter === 'trash') return m.is_trashed || m.folder === 'trash';
         if (m.is_trashed || m.folder === 'trash') return false;
-        if (folderParam === 'starred') return m.is_starred;
-        if (folderParam === 'sent') return m.folder === 'sent';
-        if (folderParam === 'drafts') return m.folder === 'drafts';
-        if (folderParam === 'archive') return m.is_archived || m.folder === 'archive';
-        if (folderParam === 'all') return true;
-        // Default: inbox (not archived, not trashed, not sent/drafts)
-        return m.folder === 'inbox' && !m.is_archived;
+        if (activeFilter === 'unread') {
+          return !m.is_read && m.folder !== 'sent' && m.folder !== 'drafts' && m.folder !== 'scheduled';
+        }
+        if (activeFilter === 'starred') return m.is_starred;
+        if (activeFilter === 'flagged') return Boolean(m.is_flagged);
+        if (activeFilter === 'attachments') return m.has_attachments;
+        if (activeFilter === 'linked') return Boolean(m.linked_case_id || m.linked_mortgage_id);
+        if (activeFilter === 'snoozed') return isActiveSnoozed(m);
+        if (activeFilter === 'scheduled') return m.folder === 'scheduled' || m.schedule_status === 'scheduled';
+        if (activeFilter === 'sent') return m.folder === 'sent';
+        if (activeFilter === 'drafts') return m.folder === 'drafts';
+        if (activeFilter === 'archive') return m.is_archived || m.folder === 'archive';
+        if (activeFilter === 'all') return true;
+        // Default: inbox (not archived, not trashed, not sent/drafts/scheduled, not actively snoozed)
+        return m.folder === 'inbox' && !m.is_archived && !isActiveSnoozed(m);
       });
 
-      if (q) {
+      if (rawQ) {
+        const tokens = rawQ.split(/\s+/).filter(Boolean);
+        const freeTerms: string[] = [];
+        let fromFilter = '';
+        let toFilter = '';
+        let subjectFilter = '';
+        let requireAttachment = false;
+        let requireUnread = false;
+        let requireFlagged = false;
+        let requireStarred = false;
+        let requireLinked = false;
+
+        for (const tok of tokens) {
+          const lower = tok.toLowerCase();
+          if (lower.startsWith('from:')) {
+            fromFilter = lower.slice(5);
+          } else if (lower.startsWith('to:')) {
+            toFilter = lower.slice(3);
+          } else if (lower.startsWith('subject:')) {
+            subjectFilter = lower.slice(8);
+          } else if (lower === 'has:attachment' || lower === 'has:attachments') {
+            requireAttachment = true;
+          } else if (lower === 'is:unread') {
+            requireUnread = true;
+          } else if (lower === 'is:flagged') {
+            requireFlagged = true;
+          } else if (lower === 'is:starred') {
+            requireStarred = true;
+          } else if (lower === 'is:linked') {
+            requireLinked = true;
+          } else {
+            freeTerms.push(lower);
+          }
+        }
+
         filtered = filtered.filter((m) => {
+          if (requireAttachment && !m.has_attachments) return false;
+          if (requireUnread && m.is_read) return false;
+          if (requireFlagged && !m.is_flagged) return false;
+          if (requireStarred && !m.is_starred) return false;
+          if (requireLinked && !m.linked_case_id && !m.linked_mortgage_id) return false;
+          if (fromFilter && !`${m.from_name} ${m.from_email}`.toLowerCase().includes(fromFilter)) return false;
+          if (toFilter && !`${m.to_addresses} ${m.cc_addresses || ''}`.toLowerCase().includes(toFilter)) return false;
+          if (subjectFilter && !String(m.subject || '').toLowerCase().includes(subjectFilter)) return false;
+
+          if (freeTerms.length === 0) return true;
           const hay = [
             m.subject,
             m.from_name,
@@ -1596,11 +1885,16 @@ export function createMailRouter(deps: MailRouterDeps): Router {
             .filter(Boolean)
             .join(' ')
             .toLowerCase();
-          return hay.includes(q);
+          return freeTerms.every((term) => hay.includes(term));
         });
       }
 
       filtered.sort((a, b) => {
+        if (activeFilter === 'scheduled') {
+          const aSched = Date.parse(a.scheduled_send_at || a.date_sent || '') || 0;
+          const bSched = Date.parse(b.scheduled_send_at || b.date_sent || '') || 0;
+          return aSched - bSched;
+        }
         const aMs = Date.parse(a.date_sent || a.created || '') || 0;
         const bMs = Date.parse(b.date_sent || b.created || '') || 0;
         return bMs - aMs;
@@ -1611,6 +1905,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       const startIdx = (page - 1) * perPage;
       const pageItems = filtered.slice(startIdx, startIdx + perPage).map((m) => ({
         ...m,
+        thread_count: threadCountMap.get(m.thread_id || m.id) || 1,
         // Strip heavy body payloads & attachment base64 in list view for instant scrolling
         text_body: '',
         html_body: '',
@@ -1744,7 +2039,89 @@ export function createMailRouter(deps: MailRouterDeps): Router {
     }
   });
 
-  // 10. POST /api/mail/messages/send (Send via cPanel SMTP + APPEND to IMAP Sent + store in email_messages)
+  // Helper: Deliver a prepared email via cPanel SMTP + fail-soft APPEND to IMAP Sent
+  async function deliverViaSmtpAndAppendSent(params: {
+    account: MailAccountRecord;
+    password: string;
+    to: string;
+    cc?: string;
+    bcc?: string;
+    subject: string;
+    textBody: string;
+    htmlBody: string;
+    inReplyTo?: string;
+    references?: string;
+    smtpAttachments: Array<{ filename: string; content: Buffer; contentType: string }>;
+  }): Promise<{ messageId: string; appendedToSent: boolean }> {
+    const {
+      account,
+      password,
+      to,
+      cc,
+      bcc,
+      subject,
+      textBody,
+      htmlBody,
+      inReplyTo,
+      references,
+      smtpAttachments,
+    } = params;
+
+    const mailOptions: SendMailOptions = {
+      from: account.display_name
+        ? `"${account.display_name.replace(/"/g, '')}" <${account.email_address}>`
+        : account.email_address,
+      to,
+      ...(cc ? { cc } : {}),
+      ...(bcc ? { bcc } : {}),
+      subject,
+      text: textBody || undefined,
+      html: htmlBody || undefined,
+      ...(inReplyTo ? { inReplyTo } : {}),
+      ...(references ? { references } : {}),
+      attachments: smtpAttachments,
+    };
+
+    const transport = createSmtpTransport(account, password);
+    let sentInfo: any;
+    try {
+      sentInfo = await transport.sendMail(mailOptions);
+    } finally {
+      transport.close();
+    }
+
+    let appendedToSent = false;
+    try {
+      const mimeTransport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
+      const compiled = await mimeTransport.sendMail({
+        ...mailOptions,
+        messageId: sentInfo?.messageId,
+      });
+      const rawMime = Buffer.isBuffer(compiled.message) ? compiled.message : null;
+      if (rawMime && validateMailHost(account.imap_host, 'IMAP').ok) {
+        const client = createImapClient(account, password);
+        try {
+          await client.connect();
+          const folders = await detectImapSpecialFolders(client, account);
+          if (folders.sent) {
+            await client.append(folders.sent, rawMime, ['\\Seen'], new Date());
+            appendedToSent = true;
+          }
+        } catch {
+          // Fail-soft: email was already delivered via SMTP
+        } finally {
+          await client.logout().catch(() => null);
+        }
+      }
+    } catch {
+      // Ignore MIME compile/append errors; email was sent via SMTP
+    }
+
+    const finalMsgId = normalizeMessageId(sentInfo?.messageId) || `sent:${crypto.randomUUID()}`;
+    return { messageId: finalMsgId, appendedToSent };
+  }
+
+  // 10. POST /api/mail/messages/send (Send immediately via cPanel SMTP OR queue scheduled send)
   router.post('/messages/send', async (req: Request, res: Response) => {
     try {
       const admin = (req as any).mailAdmin as { id: string; email: string; name: string };
@@ -1754,25 +2131,12 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       const { items: accounts } = await listAllAccounts(storageToken);
       const account = body.accountId
         ? accounts.find((a) => a.id === String(body.accountId).trim())
-        : accounts[0];
+        : accounts.find((a) => a.is_default_account) || accounts[0];
       if (!account) {
         return res.status(400).json({
           success: false,
           error: 'No cPanel email account connected. Configure your account in Mail Settings first.',
         });
-      }
-
-      const password = decryptMailSecret(account.encrypted_password);
-      if (!password) {
-        return res.status(400).json({
-          success: false,
-          error: 'Mailbox password must be re-saved in Mail Settings before sending.',
-        });
-      }
-
-      const smtpCheck = validateMailHost(account.smtp_host, 'SMTP');
-      if (!smtpCheck.ok) {
-        return res.status(400).json({ success: false, error: smtpCheck.error });
       }
 
       const to = String(body.to || body.to_addresses || '').trim();
@@ -1783,6 +2147,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       const htmlBody = sanitizeEmailHtmlServer(String(body.html_body || ''));
       const inReplyTo = String(body.in_reply_to || '').trim();
       const references = String(body.references || '').trim();
+      const scheduledSendAtRaw = String(body.scheduled_send_at || '').trim();
 
       if (!to) {
         return res.status(400).json({ success: false, error: 'At least one recipient (To) is required.' });
@@ -1824,70 +2189,107 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         });
       }
 
-      const mailOptions: SendMailOptions = {
-        from: account.display_name
-          ? `"${account.display_name.replace(/"/g, '')}" <${account.email_address}>`
-          : account.email_address,
-        to,
-        ...(cc ? { cc } : {}),
-        ...(bcc ? { bcc } : {}),
-        subject,
-        text: textBody || undefined,
-        html: htmlBody || undefined,
-        ...(inReplyTo ? { inReplyTo } : {}),
-        ...(references ? { references } : {}),
-        attachments: smtpAttachments,
-      };
+      // Check if this is a Scheduled Send (queued for future delivery)
+      if (scheduledSendAtRaw) {
+        const scheduledMs = Date.parse(scheduledSendAtRaw);
+        if (!Number.isFinite(scheduledMs) || scheduledMs <= Date.now() + 30 * 1000) {
+          return res.status(400).json({
+            success: false,
+            error: 'Scheduled send time must be at least 1 minute in the future.',
+          });
+        }
+        const scheduledIso = new Date(scheduledMs).toISOString();
+        const schedMsgId = `scheduled:${crypto.randomUUID()}`;
+        const threadId = deriveThreadId(subject, schedMsgId, inReplyTo, references);
+        const queuedRecord = await createMessageRecord(storageToken, {
+          account_id: account.id,
+          owner_user_id: admin.id,
+          folder: 'scheduled',
+          message_id: schedMsgId,
+          thread_id: threadId,
+          in_reply_to: normalizeMessageId(inReplyTo) || undefined,
+          references: references || undefined,
+          from_name: account.display_name || admin.name,
+          from_email: account.email_address,
+          to_addresses: to,
+          cc_addresses: cc || undefined,
+          bcc_addresses: bcc || undefined,
+          subject,
+          snippet: buildSnippet(textBody, htmlBody),
+          text_body: textBody,
+          html_body: htmlBody,
+          date_sent: scheduledIso,
+          is_read: true,
+          is_starred: false,
+          is_flagged: false,
+          is_archived: false,
+          is_trashed: false,
+          scheduled_send_at: scheduledIso,
+          schedule_status: 'scheduled',
+          has_attachments: storedAttachmentsMeta.length > 0,
+          attachments_json: storedAttachmentsMeta,
+          linked_case_id: String(body.linked_case_id || '').trim() || undefined,
+          linked_case_label: String(body.linked_case_label || '').trim() || undefined,
+          linked_mortgage_id: String(body.linked_mortgage_id || '').trim() || undefined,
+          linked_mortgage_collection: (String(body.linked_mortgage_collection || '').trim() as any) || '',
+          linked_mortgage_label: String(body.linked_mortgage_label || '').trim() || undefined,
+        });
 
-      const transport = createSmtpTransport(account, password);
-      let sentInfo: any;
+        const draftId = String(body.draftId || '').trim();
+        if (draftId) {
+          await deleteMessageRecord(storageToken, draftId).catch(() => null);
+        }
+
+        return res.json({
+          success: true,
+          scheduled: true,
+          appendedToSent: false,
+          message: queuedRecord,
+        });
+      }
+
+      const password = decryptMailSecret(account.encrypted_password);
+      if (!password) {
+        return res.status(400).json({
+          success: false,
+          error: 'Mailbox password must be re-saved in Mail Settings before sending.',
+        });
+      }
+
+      const smtpCheck = validateMailHost(account.smtp_host, 'SMTP');
+      if (!smtpCheck.ok) {
+        return res.status(400).json({ success: false, error: smtpCheck.error });
+      }
+
+      let delivery: { messageId: string; appendedToSent: boolean };
       try {
-        sentInfo = await transport.sendMail(mailOptions);
+        delivery = await deliverViaSmtpAndAppendSent({
+          account,
+          password,
+          to,
+          cc: cc || undefined,
+          bcc: bcc || undefined,
+          subject,
+          textBody,
+          htmlBody,
+          inReplyTo: inReplyTo || undefined,
+          references: references || undefined,
+          smtpAttachments,
+        });
       } catch (err: any) {
         return res.status(502).json({
           success: false,
           error: `SMTP send failed: ${err?.response || err?.message || 'Unable to deliver message via cPanel SMTP.'}`,
         });
-      } finally {
-        transport.close();
       }
 
-      // Build RFC822 MIME buffer and APPEND to IMAP Sent folder (fail-soft)
-      let appendedToSent = false;
-      try {
-        const mimeTransport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
-        const compiled = await mimeTransport.sendMail({
-          ...mailOptions,
-          messageId: sentInfo?.messageId,
-        });
-        const rawMime = Buffer.isBuffer(compiled.message) ? compiled.message : null;
-        if (rawMime && validateMailHost(account.imap_host, 'IMAP').ok) {
-          const client = createImapClient(account, password);
-          try {
-            await client.connect();
-            const folders = await detectImapSpecialFolders(client, account);
-            if (folders.sent) {
-              await client.append(folders.sent, rawMime, ['\\Seen'], new Date());
-              appendedToSent = true;
-            }
-          } catch {
-            // Fail-soft: email was already delivered via SMTP
-          } finally {
-            await client.logout().catch(() => null);
-          }
-        }
-      } catch {
-        // Ignore MIME compile/append errors; email was sent via SMTP
-      }
-
-      const finalMsgId = normalizeMessageId(sentInfo?.messageId) || `sent:${crypto.randomUUID()}`;
-      const threadId = deriveThreadId(subject, finalMsgId, inReplyTo, references);
+      const threadId = deriveThreadId(subject, delivery.messageId, inReplyTo, references);
       const sentRecord = await createMessageRecord(storageToken, {
         account_id: account.id,
         owner_user_id: admin.id,
         folder: 'sent',
         remote_folder: account.sent_folder || 'INBOX.Sent',
-        message_id: finalMsgId,
+        message_id: delivery.messageId,
         thread_id: threadId,
         in_reply_to: normalizeMessageId(inReplyTo) || undefined,
         references: references || undefined,
@@ -1903,8 +2305,10 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         date_sent: new Date().toISOString(),
         is_read: true,
         is_starred: false,
+        is_flagged: false,
         is_archived: false,
         is_trashed: false,
+        schedule_status: '',
         has_attachments: storedAttachmentsMeta.length > 0,
         attachments_json: storedAttachmentsMeta,
         linked_case_id: String(body.linked_case_id || '').trim() || undefined,
@@ -1921,15 +2325,217 @@ export function createMailRouter(deps: MailRouterDeps): Router {
 
       return res.json({
         success: true,
+        scheduled: false,
         message: sentRecord,
-        appendedToSent,
+        appendedToSent: delivery.appendedToSent,
       });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Failed to send email.' });
     }
   });
 
-  // 11. PATCH /api/mail/messages/:id (read/star/archive/trash + Case/Mortgage link + fail-soft IMAP flag sync)
+  // 10b. POST /api/mail/messages/bulk (Lark-style bulk triage actions)
+  router.post('/messages/bulk', async (req: Request, res: Response) => {
+    try {
+      const storageToken = await getStorageToken((req as any).mailCallerToken);
+      const body = req.body || {};
+      const ids: string[] = Array.isArray(body.ids)
+        ? body.ids.map((v: any) => String(v || '').trim()).filter(Boolean).slice(0, 100)
+        : [];
+      const action = String(body.action || '').trim().toLowerCase();
+
+      if (ids.length === 0) {
+        return res.status(400).json({ success: false, error: 'Select at least one message.' });
+      }
+
+      const validActions = new Set([
+        'mark_read',
+        'mark_unread',
+        'star',
+        'unstar',
+        'flag',
+        'unflag',
+        'archive',
+        'unarchive',
+        'snooze',
+        'unsnooze',
+        'move',
+        'delete',
+        'permanent_delete',
+      ]);
+      if (!validActions.has(action)) {
+        return res.status(400).json({ success: false, error: 'Unsupported bulk mail action.' });
+      }
+
+      let snoozeIso = '';
+      if (action === 'snooze') {
+        const parsedMs = Date.parse(String(body.snoozed_until || ''));
+        if (!Number.isFinite(parsedMs) || parsedMs <= Date.now()) {
+          return res.status(400).json({ success: false, error: 'Snooze date/time must be in the future.' });
+        }
+        snoozeIso = new Date(parsedMs).toISOString();
+      }
+
+      const targetFolder = String(body.folder || '').trim().toLowerCase();
+      if (action === 'move' && !['inbox', 'archive', 'trash'].includes(targetFolder)) {
+        return res.status(400).json({ success: false, error: 'Target folder must be inbox, archive, or trash.' });
+      }
+
+      let updatedCount = 0;
+      for (const id of ids) {
+        const existing = await getMessageById(storageToken, id);
+        if (!existing) continue;
+
+        if (action === 'permanent_delete' || (action === 'delete' && (existing.folder === 'trash' || existing.folder === 'drafts'))) {
+          await deleteMessageRecord(storageToken, id);
+          updatedCount += 1;
+          continue;
+        }
+
+        const patch: Partial<EmailMessageRecord> = {};
+        if (action === 'mark_read') patch.is_read = true;
+        if (action === 'mark_unread') patch.is_read = false;
+        if (action === 'star') patch.is_starred = true;
+        if (action === 'unstar') patch.is_starred = false;
+        if (action === 'flag') patch.is_flagged = true;
+        if (action === 'unflag') patch.is_flagged = false;
+        if (action === 'archive') {
+          patch.is_archived = true;
+          patch.is_trashed = false;
+          patch.folder = 'archive';
+          patch.snoozed_until = '';
+        }
+        if (action === 'unarchive') {
+          patch.is_archived = false;
+          patch.is_trashed = false;
+          patch.folder = 'inbox';
+        }
+        if (action === 'snooze') {
+          patch.snoozed_until = snoozeIso;
+          patch.is_archived = false;
+          patch.is_trashed = false;
+          if (existing.folder === 'archive' || existing.folder === 'trash') {
+            patch.folder = 'inbox';
+          }
+        }
+        if (action === 'unsnooze') {
+          patch.snoozed_until = '';
+        }
+        if (action === 'move') {
+          patch.folder = targetFolder as EmailMessageRecord['folder'];
+          patch.is_archived = targetFolder === 'archive';
+          patch.is_trashed = targetFolder === 'trash';
+          if (targetFolder !== 'inbox') patch.snoozed_until = '';
+        }
+        if (action === 'delete') {
+          patch.folder = 'trash';
+          patch.is_trashed = true;
+          patch.is_archived = false;
+          patch.snoozed_until = '';
+        }
+
+        await updateMessageRecord(storageToken, id, patch);
+        updatedCount += 1;
+      }
+
+      return res.json({ success: true, updatedCount });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Bulk action failed.' });
+    }
+  });
+
+  // 10c. POST /api/mail/messages/:id/send-scheduled (Dispatch a queued scheduled email immediately)
+  router.post('/messages/:id/send-scheduled', async (req: Request, res: Response) => {
+    try {
+      const storageToken = await getStorageToken((req as any).mailCallerToken);
+      const id = String(req.params.id || '').trim();
+      const queued = await getMessageById(storageToken, id);
+      if (!queued || (queued.folder !== 'scheduled' && queued.schedule_status !== 'scheduled')) {
+        return res.status(404).json({ success: false, error: 'Scheduled message not found.' });
+      }
+
+      const { items: accounts } = await listAllAccounts(storageToken);
+      const account = accounts.find((a) => a.id === queued.account_id) || accounts[0];
+      if (!account) {
+        return res.status(400).json({ success: false, error: 'Connected cPanel account not found.' });
+      }
+      const password = decryptMailSecret(account.encrypted_password);
+      if (!password) {
+        return res.status(400).json({ success: false, error: 'Re-save cPanel mailbox password in Settings.' });
+      }
+      const smtpCheck = validateMailHost(account.smtp_host, 'SMTP');
+      if (!smtpCheck.ok) {
+        return res.status(400).json({ success: false, error: smtpCheck.error });
+      }
+
+      const smtpAttachments = (queued.attachments_json || [])
+        .filter((a) => Boolean(a.contentBase64))
+        .map((a) => ({
+          filename: a.filename,
+          content: Buffer.from(String(a.contentBase64 || ''), 'base64'),
+          contentType: a.contentType || 'application/octet-stream',
+        }));
+
+      const delivery = await deliverViaSmtpAndAppendSent({
+        account,
+        password,
+        to: queued.to_addresses,
+        cc: queued.cc_addresses,
+        bcc: queued.bcc_addresses,
+        subject: queued.subject,
+        textBody: queued.text_body,
+        htmlBody: queued.html_body,
+        inReplyTo: queued.in_reply_to,
+        references: queued.references,
+        smtpAttachments,
+      });
+
+      const updated = await updateMessageRecord(storageToken, queued.id, {
+        folder: 'sent',
+        remote_folder: account.sent_folder || 'INBOX.Sent',
+        message_id: delivery.messageId,
+        date_sent: new Date().toISOString(),
+        schedule_status: 'sent',
+        scheduled_send_at: '',
+      });
+
+      return res.json({
+        success: true,
+        message: updated,
+        appendedToSent: delivery.appendedToSent,
+      });
+    } catch (err: any) {
+      return res.status(502).json({
+        success: false,
+        error: `Failed to send scheduled email: ${err?.response || err?.message || 'SMTP error.'}`,
+      });
+    }
+  });
+
+  // 10d. POST /api/mail/messages/:id/cancel-schedule (Cancel schedule & move back to Drafts)
+  router.post('/messages/:id/cancel-schedule', async (req: Request, res: Response) => {
+    try {
+      const storageToken = await getStorageToken((req as any).mailCallerToken);
+      const id = String(req.params.id || '').trim();
+      const queued = await getMessageById(storageToken, id);
+      if (!queued || (queued.folder !== 'scheduled' && queued.schedule_status !== 'scheduled')) {
+        return res.status(404).json({ success: false, error: 'Scheduled message not found.' });
+      }
+
+      const updated = await updateMessageRecord(storageToken, queued.id, {
+        folder: 'drafts',
+        schedule_status: 'cancelled',
+        scheduled_send_at: '',
+        date_sent: new Date().toISOString(),
+      });
+
+      return res.json({ success: true, draft: updated });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to cancel scheduled send.' });
+    }
+  });
+
+  // 11. PATCH /api/mail/messages/:id (read/star/flag/snooze/archive/trash + Case/Mortgage link + fail-soft IMAP flag sync)
   router.patch('/messages/:id', async (req: Request, res: Response) => {
     try {
       const storageToken = await getStorageToken((req as any).mailCallerToken);
@@ -1944,11 +2550,27 @@ export function createMailRouter(deps: MailRouterDeps): Router {
 
       if (typeof body.is_read === 'boolean') patch.is_read = body.is_read;
       if (typeof body.is_starred === 'boolean') patch.is_starred = body.is_starred;
+      if (typeof body.is_flagged === 'boolean') patch.is_flagged = body.is_flagged;
+      if (body.snoozed_until !== undefined) {
+        const rawSnooze = String(body.snoozed_until || '').trim();
+        if (!rawSnooze) {
+          patch.snoozed_until = '';
+        } else {
+          const parsedMs = Date.parse(rawSnooze);
+          if (!Number.isFinite(parsedMs) || parsedMs <= Date.now()) {
+            return res.status(400).json({ success: false, error: 'Snooze time must be in the future.' });
+          }
+          patch.snoozed_until = new Date(parsedMs).toISOString();
+          patch.is_archived = false;
+          patch.is_trashed = false;
+        }
+      }
       if (typeof body.is_archived === 'boolean') {
         patch.is_archived = body.is_archived;
         if (body.is_archived) {
           patch.folder = 'archive';
           patch.is_trashed = false;
+          patch.snoozed_until = '';
         } else if (existing.folder === 'archive') {
           patch.folder = 'inbox';
         }
@@ -1958,14 +2580,19 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         if (body.is_trashed) {
           patch.folder = 'trash';
           patch.is_archived = false;
+          patch.snoozed_until = '';
         } else if (existing.folder === 'trash') {
           patch.folder = 'inbox';
         }
       }
-      if (typeof body.folder === 'string' && ['inbox', 'sent', 'drafts', 'archive', 'trash'].includes(body.folder)) {
+      if (
+        typeof body.folder === 'string' &&
+        ['inbox', 'sent', 'drafts', 'scheduled', 'archive', 'trash'].includes(body.folder)
+      ) {
         patch.folder = body.folder as EmailMessageRecord['folder'];
         patch.is_archived = body.folder === 'archive';
         patch.is_trashed = body.folder === 'trash';
+        if (body.folder !== 'inbox') patch.snoozed_until = '';
       }
 
       if (body.linked_case_id !== undefined) {
@@ -1981,7 +2608,10 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       const updated = await updateMessageRecord(storageToken, id, patch);
 
       // Fail-soft IMAP flag sync in background (never fails the HTTP response)
-      if (existing.imap_uid && (typeof body.is_read === 'boolean' || typeof body.is_starred === 'boolean')) {
+      if (
+        existing.imap_uid &&
+        (typeof body.is_read === 'boolean' || typeof body.is_starred === 'boolean' || typeof body.is_flagged === 'boolean')
+      ) {
         void (async () => {
           try {
             const { items: accounts } = await listAllAccounts(storageToken);
@@ -2000,8 +2630,9 @@ export function createMailRouter(deps: MailRouterDeps): Router {
                     await client.messageFlagsRemove(String(existing.imap_uid), ['\\Seen'], { uid: true });
                   }
                 }
-                if (typeof body.is_starred === 'boolean') {
-                  if (body.is_starred) {
+                if (typeof body.is_starred === 'boolean' || typeof body.is_flagged === 'boolean') {
+                  const wantFlag = Boolean(updated?.is_starred || updated?.is_flagged);
+                  if (wantFlag) {
                     await client.messageFlagsAdd(String(existing.imap_uid), ['\\Flagged'], { uid: true });
                   } else {
                     await client.messageFlagsRemove(String(existing.imap_uid), ['\\Flagged'], { uid: true });
@@ -2241,6 +2872,85 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       return res.status(500).json({ success: false, error: err?.message || 'Failed to load link targets.' });
     }
   });
+
+  // Fail-soft non-blocking background processor for due scheduled emails
+  let scheduledSweepInFlight = false;
+  const scheduledSweepTimer = setInterval(() => {
+    if (scheduledSweepInFlight) return;
+    scheduledSweepInFlight = true;
+    void (async () => {
+      try {
+        const local = readLocalMailStore();
+        const nowMs = Date.now();
+        const hasLocalDue = local.email_messages.some(
+          (m) =>
+            (m.folder === 'scheduled' || m.schedule_status === 'scheduled') &&
+            m.scheduled_send_at &&
+            Date.parse(m.scheduled_send_at) <= nowMs
+        );
+        if (!hasLocalDue) return;
+
+        const storageToken = await getStorageToken();
+        const { items: accounts } = await listAllAccounts(storageToken);
+        const { items: allMsgs } = await listMessagesForAccount(storageToken);
+        const dueList = allMsgs.filter(
+          (m) =>
+            (m.folder === 'scheduled' || m.schedule_status === 'scheduled') &&
+            m.scheduled_send_at &&
+            Date.parse(m.scheduled_send_at) <= Date.now()
+        );
+
+        for (const queued of dueList.slice(0, 5)) {
+          const account = accounts.find((a) => a.id === queued.account_id);
+          const password = account ? decryptMailSecret(account.encrypted_password) : '';
+          if (!account || !password || !validateMailHost(account.smtp_host, 'SMTP').ok) {
+            continue;
+          }
+          try {
+            const smtpAttachments = (queued.attachments_json || [])
+              .filter((a) => Boolean(a.contentBase64))
+              .map((a) => ({
+                filename: a.filename,
+                content: Buffer.from(String(a.contentBase64 || ''), 'base64'),
+                contentType: a.contentType || 'application/octet-stream',
+              }));
+            const delivery = await deliverViaSmtpAndAppendSent({
+              account,
+              password,
+              to: queued.to_addresses,
+              cc: queued.cc_addresses,
+              bcc: queued.bcc_addresses,
+              subject: queued.subject,
+              textBody: queued.text_body,
+              htmlBody: queued.html_body,
+              inReplyTo: queued.in_reply_to,
+              references: queued.references,
+              smtpAttachments,
+            });
+            await updateMessageRecord(storageToken, queued.id, {
+              folder: 'sent',
+              remote_folder: account.sent_folder || 'INBOX.Sent',
+              message_id: delivery.messageId,
+              date_sent: new Date().toISOString(),
+              schedule_status: 'sent',
+              scheduled_send_at: '',
+            });
+          } catch {
+            await updateMessageRecord(storageToken, queued.id, {
+              schedule_status: 'failed',
+            }).catch(() => null);
+          }
+        }
+      } catch {
+        // Fail-soft: never crash or impact server health
+      } finally {
+        scheduledSweepInFlight = false;
+      }
+    })();
+  }, 60_000);
+  if (typeof scheduledSweepTimer.unref === 'function') {
+    scheduledSweepTimer.unref();
+  }
 
   return router;
 }

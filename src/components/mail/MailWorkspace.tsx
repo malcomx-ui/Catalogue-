@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Mail,
   Inbox,
   Star,
+  Flag,
   Send,
   FileEdit,
   Archive,
@@ -28,12 +29,20 @@ import {
   ChevronRight,
   Plus,
   X,
-  ShieldCheck,
+  Clock,
+  FolderInput,
+  PenLine,
+  Keyboard,
+  CheckSquare,
+  Square,
+  CalendarClock,
+  MessagesSquare,
 } from 'lucide-react';
 import {
   MailService,
   buildSandboxedEmailDocument,
   formatBytesCompact,
+  type BulkMailAction,
   type EmailMessage,
   type LinkedMortgageCollection,
   type MailAccount,
@@ -42,15 +51,37 @@ import {
   type MailLinkTargetsResponse,
 } from '../../services/mailService';
 import { ComposeMailModal, type ComposeMode } from './ComposeMailModal';
+import { MailSettingsDrawer, type MailSettingsTab } from './MailSettingsDrawer';
 
 const DEFAULT_COUNTS: MailFolderCounts = {
   inbox: 0,
   inboxUnread: 0,
+  unread: 0,
   starred: 0,
+  flagged: 0,
+  attachments: 0,
+  linked: 0,
+  snoozed: 0,
+  scheduled: 0,
   sent: 0,
   drafts: 0,
   archive: 0,
   trash: 0,
+};
+
+const FOLDER_LABELS: Record<MailFolder, string> = {
+  inbox: 'Inbox',
+  unread: 'Unread',
+  starred: 'Starred',
+  flagged: 'Flagged',
+  attachments: 'Attachments',
+  linked: 'Linked Matters',
+  snoozed: 'Snoozed',
+  scheduled: 'Scheduled',
+  sent: 'Sent',
+  drafts: 'Drafts',
+  archive: 'Archive',
+  trash: 'Trash',
 };
 
 function formatShortMailDate(iso?: string): string {
@@ -95,34 +126,36 @@ function formatWindowDate(iso?: string): string {
   return dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
-interface AccountFormState {
-  id?: string;
-  display_name: string;
-  email_address: string;
-  username: string;
-  password: string;
-  imap_host: string;
-  imap_port: number;
-  imap_secure: boolean;
-  smtp_host: string;
-  smtp_port: number;
-  smtp_secure: boolean;
-  sync_window_days: number;
-}
+function buildSnoozePresets(): Array<{ label: string; subtitle: string; iso: string }> {
+  const now = new Date();
+  const laterToday = new Date(now.getTime() + 3 * 60 * 60 * 1000);
+  laterToday.setMinutes(0, 0, 0);
 
-const EMPTY_ACCOUNT_FORM: AccountFormState = {
-  display_name: '',
-  email_address: '',
-  username: '',
-  password: '',
-  imap_host: 'mail.mkadvocates.ug',
-  imap_port: 993,
-  imap_secure: true,
-  smtp_host: 'mail.mkadvocates.ug',
-  smtp_port: 465,
-  smtp_secure: true,
-  sync_window_days: 90,
-};
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(8, 30, 0, 0);
+
+  const nextWeek = new Date(now);
+  const daysToMon = ((8 - nextWeek.getDay()) % 7) || 7;
+  nextWeek.setDate(nextWeek.getDate() + daysToMon);
+  nextWeek.setHours(8, 30, 0, 0);
+
+  const fmt = (d: Date) =>
+    d.toLocaleString('en-GB', {
+      weekday: 'short',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+
+  return [
+    { label: 'Later Today (+3h)', subtitle: fmt(laterToday), iso: laterToday.toISOString() },
+    { label: 'Tomorrow Morning', subtitle: fmt(tomorrow), iso: tomorrow.toISOString() },
+    { label: 'Next Monday', subtitle: fmt(nextWeek), iso: nextWeek.toISOString() },
+  ];
+}
 
 export const MailWorkspace: React.FC = () => {
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
@@ -144,6 +177,18 @@ export const MailWorkspace: React.FC = () => {
   const [loadingDetail, setLoadingDetail] = useState<boolean>(false);
   const [viewPlainText, setViewPlainText] = useState<boolean>(false);
 
+  // Bulk Triage State
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState<boolean>(false);
+  const [showBulkSnooze, setShowBulkSnooze] = useState<boolean>(false);
+  const [showBulkMove, setShowBulkMove] = useState<boolean>(false);
+
+  // Single-message popovers in reading pane
+  const [showDetailSnooze, setShowDetailSnooze] = useState<boolean>(false);
+  const [showDetailMove, setShowDetailMove] = useState<boolean>(false);
+  const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
+  const [scheduledActionBusy, setScheduledActionBusy] = useState<boolean>(false);
+
   const [syncing, setSyncing] = useState<boolean>(false);
   const [backfilling, setBackfilling] = useState<boolean>(false);
   const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -153,15 +198,9 @@ export const MailWorkspace: React.FC = () => {
   const [composeMode, setComposeMode] = useState<ComposeMode>('new');
   const [composeSource, setComposeSource] = useState<EmailMessage | null>(null);
 
-  // Account Settings Modal State
+  // Mail Settings & E-Signature Drawer State
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
-  const [accountForm, setAccountForm] = useState<AccountFormState>(EMPTY_ACCOUNT_FORM);
-  const [savingAccount, setSavingAccount] = useState<boolean>(false);
-  const [testingAccount, setTestingAccount] = useState<boolean>(false);
-  const [testResult, setTestResult] = useState<{
-    imap: { ok: boolean; error?: string };
-    smtp: { ok: boolean; error?: string };
-  } | null>(null);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<MailSettingsTab>('signature');
 
   // Link Matter Popover inside Reading Pane
   const [linkModalOpen, setLinkModalOpen] = useState<boolean>(false);
@@ -170,11 +209,17 @@ export const MailWorkspace: React.FC = () => {
   const [loadingLinkTargets, setLoadingLinkTargets] = useState<boolean>(false);
   const [savingLink, setSavingLink] = useState<boolean>(false);
 
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
   const isDark =
     typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
 
   const activeAccount = useMemo(
-    () => accounts.find((a) => a.id === activeAccountId) || accounts[0] || null,
+    () =>
+      accounts.find((a) => a.id === activeAccountId) ||
+      accounts.find((a) => a.is_default_account) ||
+      accounts[0] ||
+      null,
     [accounts, activeAccountId]
   );
 
@@ -185,7 +230,8 @@ export const MailWorkspace: React.FC = () => {
       setAccounts(list);
       setActiveAccountId((prev) => {
         if (prev && list.some((a) => a.id === prev)) return prev;
-        return list[0]?.id || '';
+        const def = list.find((a) => a.is_default_account);
+        return def?.id || list[0]?.id || '';
       });
     } catch (err: any) {
       setStatusNotice({ type: 'error', text: err?.message || 'Failed to load mail accounts.' });
@@ -201,6 +247,7 @@ export const MailWorkspace: React.FC = () => {
         setCounts(DEFAULT_COUNTS);
         setTotalItems(0);
         setTotalPages(1);
+        setCheckedIds(new Set());
         return;
       }
       setLoadingList(true);
@@ -216,6 +263,15 @@ export const MailWorkspace: React.FC = () => {
         setCounts(res.counts);
         setTotalItems(res.totalItems);
         setTotalPages(res.totalPages);
+        setCheckedIds((prev) => {
+          if (prev.size === 0) return prev;
+          const validIds = new Set(res.items.map((m) => m.id));
+          const next = new Set<string>();
+          prev.forEach((id) => {
+            if (validIds.has(id)) next.add(id);
+          });
+          return next;
+        });
         if (!opts?.keepSelection) {
           setSelectedId((prev) => (prev && res.items.some((m) => m.id === prev) ? prev : null));
         }
@@ -241,7 +297,7 @@ export const MailWorkspace: React.FC = () => {
     const t = window.setTimeout(() => {
       setPage(1);
       setSearchQuery(searchInput.trim());
-    }, 220);
+    }, 200);
     return () => window.clearTimeout(t);
   }, [searchInput]);
 
@@ -256,6 +312,9 @@ export const MailWorkspace: React.FC = () => {
     setLoadingDetail(true);
     setViewPlainText(false);
     setLinkModalOpen(false);
+    setShowDetailSnooze(false);
+    setShowDetailMove(false);
+
     void MailService.getMessage(selectedId)
       .then(async ({ message, threadMessages: thread }) => {
         if (cancelled) return;
@@ -271,6 +330,7 @@ export const MailWorkspace: React.FC = () => {
               );
               setCounts((prev) => ({
                 ...prev,
+                unread: Math.max(0, prev.unread - 1),
                 inboxUnread: Math.max(0, prev.inboxUnread - (message.folder === 'inbox' ? 1 : 0)),
               }));
             }
@@ -293,7 +353,7 @@ export const MailWorkspace: React.FC = () => {
     };
   }, [selectedId]);
 
-  // Load link targets when Link Matter modal opens
+  // Load link targets when Link Matter popover opens
   useEffect(() => {
     if (!linkModalOpen) return;
     let cancelled = false;
@@ -314,9 +374,193 @@ export const MailWorkspace: React.FC = () => {
     };
   }, [linkModalOpen, linkSearch]);
 
+  const openSettings = (tab: MailSettingsTab = 'signature') => {
+    setSettingsInitialTab(tab);
+    setSettingsOpen(true);
+  };
+
+  const openCompose = useCallback(
+    (mode: ComposeMode, src?: EmailMessage | null) => {
+      if (!activeAccount) {
+        setSettingsInitialTab('accounts');
+        setSettingsOpen(true);
+        return;
+      }
+      setComposeMode(mode);
+      setComposeSource(src || null);
+      setComposeOpen(true);
+    },
+    [activeAccount]
+  );
+
+  const handleToggleStar = useCallback(
+    async (msg: EmailMessage, e?: React.MouseEvent) => {
+      e?.stopPropagation();
+      const nextStar = !msg.is_starred;
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, is_starred: nextStar } : m)));
+      if (selectedMessage?.id === msg.id) {
+        setSelectedMessage((prev) => (prev ? { ...prev, is_starred: nextStar } : prev));
+      }
+      try {
+        await MailService.updateMessage(msg.id, { is_starred: nextStar });
+        await loadMessages({ keepSelection: true });
+      } catch (err: any) {
+        setStatusNotice({ type: 'error', text: err?.message || 'Failed to update star status.' });
+        await loadMessages({ keepSelection: true });
+      }
+    },
+    [loadMessages, selectedMessage?.id]
+  );
+
+  const handleToggleFlag = useCallback(
+    async (msg: EmailMessage, e?: React.MouseEvent) => {
+      e?.stopPropagation();
+      const nextFlag = !msg.is_flagged;
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, is_flagged: nextFlag } : m)));
+      if (selectedMessage?.id === msg.id) {
+        setSelectedMessage((prev) => (prev ? { ...prev, is_flagged: nextFlag } : prev));
+      }
+      try {
+        await MailService.updateMessage(msg.id, { is_flagged: nextFlag });
+        await loadMessages({ keepSelection: true });
+      } catch (err: any) {
+        setStatusNotice({ type: 'error', text: err?.message || 'Failed to update flag status.' });
+        await loadMessages({ keepSelection: true });
+      }
+    },
+    [loadMessages, selectedMessage?.id]
+  );
+
+  const handleArchiveToggle = useCallback(
+    async (msg: EmailMessage) => {
+      const nextArchived = !msg.is_archived;
+      try {
+        await MailService.updateMessage(msg.id, {
+          is_archived: nextArchived,
+          folder: nextArchived ? 'archive' : 'inbox',
+        });
+        if (folder !== 'archive' && nextArchived) setSelectedId(null);
+        if (folder === 'archive' && !nextArchived) setSelectedId(null);
+        await loadMessages({ keepSelection: true });
+        setStatusNotice({
+          type: 'success',
+          text: nextArchived ? 'Conversation archived.' : 'Moved back to Inbox.',
+        });
+      } catch (err: any) {
+        setStatusNotice({ type: 'error', text: err?.message || 'Failed to update message.' });
+      }
+    },
+    [folder, loadMessages]
+  );
+
+  // Lark-style Keyboard Navigation & Shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (composeOpen || settingsOpen) return;
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (e.key === '/' && !isEditable && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (showShortcuts) {
+          setShowShortcuts(false);
+          return;
+        }
+        if (showBulkSnooze || showBulkMove || showDetailSnooze || showDetailMove || linkModalOpen) {
+          setShowBulkSnooze(false);
+          setShowBulkMove(false);
+          setShowDetailSnooze(false);
+          setShowDetailMove(false);
+          setLinkModalOpen(false);
+          return;
+        }
+        if (isEditable && target === searchInputRef.current) {
+          setSearchInput('');
+          searchInputRef.current?.blur();
+          return;
+        }
+        if (checkedIds.size > 0) {
+          setCheckedIds(new Set());
+          return;
+        }
+        return;
+      }
+
+      if (isEditable || e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === 'c') {
+        e.preventDefault();
+        openCompose('new');
+      } else if (e.key === '?') {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+      } else if ((e.key === 'j' || e.key === 'ArrowDown') && messages.length > 0) {
+        e.preventDefault();
+        const idx = selectedId ? messages.findIndex((m) => m.id === selectedId) : -1;
+        const nextIdx = Math.min(messages.length - 1, idx + 1);
+        if (messages[nextIdx]) setSelectedId(messages[nextIdx].id);
+      } else if ((e.key === 'k' || e.key === 'ArrowUp') && messages.length > 0) {
+        e.preventDefault();
+        const idx = selectedId ? messages.findIndex((m) => m.id === selectedId) : messages.length;
+        const prevIdx = Math.max(0, idx - 1);
+        if (messages[prevIdx]) setSelectedId(messages[prevIdx].id);
+      } else if (e.key === 'r' && selectedMessage) {
+        e.preventDefault();
+        openCompose('reply', selectedMessage);
+      } else if (e.key === 'e' && selectedMessage) {
+        e.preventDefault();
+        void handleArchiveToggle(selectedMessage);
+      } else if (e.key === 's' && selectedMessage) {
+        e.preventDefault();
+        void handleToggleStar(selectedMessage);
+      } else if (e.key === 'f' && selectedMessage) {
+        e.preventDefault();
+        void handleToggleFlag(selectedMessage);
+      } else if (e.key === 'x' && selectedId) {
+        e.preventDefault();
+        setCheckedIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(selectedId)) next.delete(selectedId);
+          else next.add(selectedId);
+          return next;
+        });
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    composeOpen,
+    settingsOpen,
+    showShortcuts,
+    showBulkSnooze,
+    showBulkMove,
+    showDetailSnooze,
+    showDetailMove,
+    linkModalOpen,
+    checkedIds.size,
+    messages,
+    selectedId,
+    selectedMessage,
+    openCompose,
+    handleArchiveToggle,
+    handleToggleStar,
+    handleToggleFlag,
+  ]);
+
   const handleSyncNow = async () => {
     if (!activeAccount?.id) {
-      openSettingsForNew();
+      openSettings('accounts');
       return;
     }
     setSyncing(true);
@@ -365,41 +609,6 @@ export const MailWorkspace: React.FC = () => {
     }
   };
 
-  const handleToggleStar = async (msg: EmailMessage, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    const nextStar = !msg.is_starred;
-    setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, is_starred: nextStar } : m)));
-    if (selectedMessage?.id === msg.id) {
-      setSelectedMessage((prev) => (prev ? { ...prev, is_starred: nextStar } : prev));
-    }
-    try {
-      await MailService.updateMessage(msg.id, { is_starred: nextStar });
-      await loadMessages({ keepSelection: true });
-    } catch (err: any) {
-      setStatusNotice({ type: 'error', text: err?.message || 'Failed to update star status.' });
-      await loadMessages({ keepSelection: true });
-    }
-  };
-
-  const handleArchiveToggle = async (msg: EmailMessage) => {
-    const nextArchived = !msg.is_archived;
-    try {
-      await MailService.updateMessage(msg.id, {
-        is_archived: nextArchived,
-        folder: nextArchived ? 'archive' : 'inbox',
-      });
-      if (folder !== 'archive' && nextArchived) setSelectedId(null);
-      if (folder === 'archive' && !nextArchived) setSelectedId(null);
-      await loadMessages({ keepSelection: true });
-      setStatusNotice({
-        type: 'success',
-        text: nextArchived ? 'Conversation archived.' : 'Moved back to Inbox.',
-      });
-    } catch (err: any) {
-      setStatusNotice({ type: 'error', text: err?.message || 'Failed to update message.' });
-    }
-  };
-
   const handleToggleRead = async (msg: EmailMessage) => {
     const nextRead = !msg.is_read;
     try {
@@ -411,6 +620,44 @@ export const MailWorkspace: React.FC = () => {
     }
   };
 
+  const handleSnoozeSingle = async (msg: EmailMessage, snoozedUntilIso: string) => {
+    setShowDetailSnooze(false);
+    try {
+      const updated = await MailService.updateMessage(msg.id, { snoozed_until: snoozedUntilIso });
+      setSelectedMessage(updated);
+      if (snoozedUntilIso && folder === 'inbox') setSelectedId(null);
+      if (!snoozedUntilIso && folder === 'snoozed') setSelectedId(null);
+      await loadMessages({ keepSelection: true });
+      setStatusNotice({
+        type: 'success',
+        text: snoozedUntilIso
+          ? `Snoozed for follow-up until ${formatFullMailDate(snoozedUntilIso)}.`
+          : 'Snooze cleared and returned to Inbox.',
+      });
+    } catch (err: any) {
+      setStatusNotice({ type: 'error', text: err?.message || 'Failed to update snooze.' });
+    }
+  };
+
+  const handleMoveSingle = async (msg: EmailMessage, targetFolder: 'inbox' | 'archive' | 'trash') => {
+    setShowDetailMove(false);
+    try {
+      await MailService.updateMessage(msg.id, {
+        folder: targetFolder,
+        is_archived: targetFolder === 'archive',
+        is_trashed: targetFolder === 'trash',
+      });
+      setSelectedId(null);
+      await loadMessages();
+      setStatusNotice({
+        type: 'success',
+        text: `Moved conversation to ${FOLDER_LABELS[targetFolder]}.`,
+      });
+    } catch (err: any) {
+      setStatusNotice({ type: 'error', text: err?.message || 'Failed to move message.' });
+    }
+  };
+
   const handleTrashOrDelete = async (msg: EmailMessage, permanent = false) => {
     try {
       await MailService.deleteMessage(msg.id, permanent);
@@ -419,9 +666,10 @@ export const MailWorkspace: React.FC = () => {
       await loadMessages();
       setStatusNotice({
         type: 'success',
-        text: permanent || msg.folder === 'trash' || msg.folder === 'drafts'
-          ? 'Message permanently deleted.'
-          : 'Moved to Trash.',
+        text:
+          permanent || msg.folder === 'trash' || msg.folder === 'drafts'
+            ? 'Message permanently deleted.'
+            : 'Moved to Trash.',
       });
     } catch (err: any) {
       setStatusNotice({ type: 'error', text: err?.message || 'Failed to delete message.' });
@@ -436,6 +684,81 @@ export const MailWorkspace: React.FC = () => {
       setStatusNotice({ type: 'success', text: 'Restored to Inbox.' });
     } catch (err: any) {
       setStatusNotice({ type: 'error', text: err?.message || 'Failed to restore message.' });
+    }
+  };
+
+  const handleSendScheduledNow = async (msg: EmailMessage) => {
+    setScheduledActionBusy(true);
+    try {
+      await MailService.sendScheduledNow(msg.id);
+      setSelectedId(null);
+      await loadMessages();
+      setStatusNotice({ type: 'success', text: `Sent "${msg.subject}" immediately via cPanel SMTP.` });
+    } catch (err: any) {
+      setStatusNotice({ type: 'error', text: err?.message || 'Failed to send scheduled email.' });
+    } finally {
+      setScheduledActionBusy(false);
+    }
+  };
+
+  const handleCancelScheduled = async (msg: EmailMessage) => {
+    setScheduledActionBusy(true);
+    try {
+      const { draft } = await MailService.cancelScheduled(msg.id);
+      setSelectedId(null);
+      await loadMessages();
+      setStatusNotice({ type: 'success', text: 'Schedule cancelled. Opened as editable draft.' });
+      openCompose('draft', draft);
+    } catch (err: any) {
+      setStatusNotice({ type: 'error', text: err?.message || 'Failed to cancel scheduled send.' });
+    } finally {
+      setScheduledActionBusy(false);
+    }
+  };
+
+  const handleBulkAction = async (
+    action: BulkMailAction,
+    extra?: { folder?: 'inbox' | 'archive' | 'trash'; snoozed_until?: string }
+  ) => {
+    const ids = Array.from(checkedIds);
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    setShowBulkSnooze(false);
+    setShowBulkMove(false);
+    try {
+      const { updatedCount } = await MailService.bulkAction({
+        ids,
+        action,
+        ...extra,
+      });
+      setCheckedIds(new Set());
+      if (selectedId && ids.includes(selectedId) && ['archive', 'delete', 'permanent_delete', 'move', 'snooze'].includes(action)) {
+        setSelectedId(null);
+      }
+      await loadMessages({ keepSelection: true });
+      const labels: Record<BulkMailAction, string> = {
+        mark_read: 'marked as read',
+        mark_unread: 'marked as unread',
+        star: 'starred',
+        unstar: 'unstarred',
+        flag: 'flagged for follow-up',
+        unflag: 'unflagged',
+        archive: 'archived',
+        unarchive: 'moved to Inbox',
+        snooze: 'snoozed for follow-up',
+        unsnooze: 'returned to Inbox',
+        move: `moved to ${extra?.folder ? FOLDER_LABELS[extra.folder] : 'folder'}`,
+        delete: 'moved to Trash',
+        permanent_delete: 'permanently deleted',
+      };
+      setStatusNotice({
+        type: 'success',
+        text: `${updatedCount} conversation${updatedCount === 1 ? '' : 's'} ${labels[action]}.`,
+      });
+    } catch (err: any) {
+      setStatusNotice({ type: 'error', text: err?.message || 'Bulk action failed.' });
+    } finally {
+      setBulkBusy(false);
     }
   };
 
@@ -460,103 +783,52 @@ export const MailWorkspace: React.FC = () => {
     }
   };
 
-  const openCompose = (mode: ComposeMode, src?: EmailMessage | null) => {
-    if (!activeAccount) {
-      openSettingsForNew();
-      return;
-    }
-    setComposeMode(mode);
-    setComposeSource(src || null);
-    setComposeOpen(true);
-  };
-
-  const openSettingsForNew = () => {
-    setAccountForm(EMPTY_ACCOUNT_FORM);
-    setTestResult(null);
-    setSettingsOpen(true);
-  };
-
-  const openSettingsForAccount = (acc: MailAccount) => {
-    setAccountForm({
-      id: acc.id,
-      display_name: acc.display_name || '',
-      email_address: acc.email_address || '',
-      username: acc.username || acc.email_address || '',
-      password: '',
-      imap_host: acc.imap_host || 'mail.mkadvocates.ug',
-      imap_port: acc.imap_port || 993,
-      imap_secure: acc.imap_secure !== false,
-      smtp_host: acc.smtp_host || acc.imap_host || 'mail.mkadvocates.ug',
-      smtp_port: acc.smtp_port || 465,
-      smtp_secure: acc.smtp_secure !== false,
-      sync_window_days: acc.sync_window_days || 90,
+  const toggleRowCheck = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
     });
-    setTestResult(null);
-    setSettingsOpen(true);
   };
 
-  const handleSaveAccount = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingAccount(true);
-    setTestResult(null);
-    setStatusNotice(null);
-    try {
-      const saved = await MailService.saveAccount({
-        id: accountForm.id,
-        display_name: accountForm.display_name.trim() || accountForm.email_address.trim(),
-        email_address: accountForm.email_address.trim(),
-        username: accountForm.username.trim() || accountForm.email_address.trim(),
-        password: accountForm.password || undefined,
-        imap_host: accountForm.imap_host.trim(),
-        imap_port: Number(accountForm.imap_port) || 993,
-        imap_secure: accountForm.imap_secure,
-        smtp_host: accountForm.smtp_host.trim() || accountForm.imap_host.trim(),
-        smtp_port: Number(accountForm.smtp_port) || 465,
-        smtp_secure: accountForm.smtp_secure,
-        sync_window_days: Number(accountForm.sync_window_days) || 90,
-      });
-      await loadAccounts();
-      setActiveAccountId(saved.id);
-      setAccountForm((prev) => ({ ...prev, id: saved.id, password: '' }));
-      setStatusNotice({
-        type: 'success',
-        text: `Saved cPanel mailbox ${saved.email_address}. Credentials encrypted server-side.`,
-      });
-    } catch (err: any) {
-      setStatusNotice({ type: 'error', text: err?.message || 'Failed to save cPanel account.' });
-    } finally {
-      setSavingAccount(false);
+  const toggleSelectAll = () => {
+    if (messages.length === 0) return;
+    if (checkedIds.size === messages.length) {
+      setCheckedIds(new Set());
+    } else {
+      setCheckedIds(new Set(messages.map((m) => m.id)));
     }
   };
 
-  const handleTestAccount = async () => {
-    if (!accountForm.id) {
-      setStatusNotice({ type: 'error', text: 'Save the account first, then test connection.' });
-      return;
-    }
-    setTestingAccount(true);
-    setTestResult(null);
-    try {
-      const res = await MailService.testAccount(accountForm.id);
-      setTestResult({ imap: res.imap, smtp: res.smtp });
-    } catch (err: any) {
-      setStatusNotice({ type: 'error', text: err?.message || 'Connection test failed.' });
-    } finally {
-      setTestingAccount(false);
-    }
+  const toggleSearchOperator = (token: string) => {
+    setSearchInput((prev) => {
+      const parts = prev.trim().split(/\s+/).filter(Boolean);
+      const exists = parts.some((p) => p.toLowerCase() === token.toLowerCase());
+      if (exists) {
+        return parts.filter((p) => p.toLowerCase() !== token.toLowerCase()).join(' ');
+      }
+      return [...parts, token].join(' ');
+    });
+    searchInputRef.current?.focus();
   };
 
-  const handleDeleteAccount = async (id: string) => {
-    try {
-      await MailService.deleteAccount(id);
-      setSettingsOpen(false);
-      setSelectedId(null);
-      await loadAccounts();
-      setStatusNotice({ type: 'success', text: 'Mail account disconnected.' });
-    } catch (err: any) {
-      setStatusNotice({ type: 'error', text: err?.message || 'Failed to remove account.' });
-    }
-  };
+  const snoozePresets = useMemo(() => buildSnoozePresets(), []);
+
+  const smartViewItems: Array<{
+    id: MailFolder;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    count?: number;
+  }> = [
+    { id: 'unread', label: 'Unread', icon: MailOpen, count: counts.unread > 0 ? counts.unread : undefined },
+    { id: 'starred', label: 'Starred', icon: Star, count: counts.starred > 0 ? counts.starred : undefined },
+    { id: 'flagged', label: 'Flagged', icon: Flag, count: counts.flagged > 0 ? counts.flagged : undefined },
+    { id: 'attachments', label: 'Attachments', icon: Paperclip, count: counts.attachments > 0 ? counts.attachments : undefined },
+    { id: 'linked', label: 'Linked Matters', icon: Link2, count: counts.linked > 0 ? counts.linked : undefined },
+    { id: 'snoozed', label: 'Snoozed', icon: Clock, count: counts.snoozed > 0 ? counts.snoozed : undefined },
+  ];
 
   const folderItems: Array<{
     id: MailFolder;
@@ -565,52 +837,58 @@ export const MailWorkspace: React.FC = () => {
     count?: number;
   }> = [
     { id: 'inbox', label: 'Inbox', icon: Inbox, count: counts.inboxUnread > 0 ? counts.inboxUnread : undefined },
-    { id: 'starred', label: 'Starred', icon: Star, count: counts.starred > 0 ? counts.starred : undefined },
+    { id: 'scheduled', label: 'Scheduled', icon: CalendarClock, count: counts.scheduled > 0 ? counts.scheduled : undefined },
     { id: 'sent', label: 'Sent', icon: Send },
     { id: 'drafts', label: 'Drafts', icon: FileEdit, count: counts.drafts > 0 ? counts.drafts : undefined },
     { id: 'archive', label: 'Archive', icon: Archive },
     { id: 'trash', label: 'Trash', icon: Trash2, count: counts.trash > 0 ? counts.trash : undefined },
   ];
 
+  const allOnPageSelected = messages.length > 0 && checkedIds.size === messages.length;
+
   return (
-    <div className="flex flex-col h-[calc(100vh-7.5rem)] min-h-[600px] bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+    <div className="flex flex-col h-[calc(100vh-7.5rem)] min-h-[620px] bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
       {/* Top Workspace Strip */}
       <div className="px-4 py-2.5 bg-slate-50/90 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <Mail className="w-4 h-4 text-[#0070F2] shrink-0" />
-            <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-              Firm Mail
-            </h1>
-            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">/</span>
-            {accounts.length > 1 ? (
-              <select
-                value={activeAccount?.id || ''}
-                onChange={(e) => {
-                  setActiveAccountId(e.target.value);
-                  setSelectedId(null);
-                  setPage(1);
-                }}
-                className="text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
-                aria-label="Active mailbox"
-              >
-                {accounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.email_address}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="text-xs text-slate-600 dark:text-slate-400 truncate">
-                {activeAccount ? activeAccount.email_address : 'No cPanel mailbox connected'}
-              </span>
-            )}
-          </div>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Mail className="w-4 h-4 text-[#0070F2] shrink-0" />
+          <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+            Firm Mail
+          </h1>
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">/</span>
+          {accounts.length > 1 ? (
+            <select
+              value={activeAccount?.id || ''}
+              onChange={(e) => {
+                setActiveAccountId(e.target.value);
+                setSelectedId(null);
+                setCheckedIds(new Set());
+                setPage(1);
+              }}
+              className="text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+              aria-label="Active mailbox"
+            >
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.email_address}
+                  {acc.is_default_account ? ' (Default)' : ''}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="text-xs text-slate-600 dark:text-slate-400 truncate">
+              {activeAccount ? activeAccount.email_address : 'No cPanel mailbox connected'}
+            </span>
+          )}
+
           {activeAccount && (
             <div className="hidden xl:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
               <span aria-hidden="true">·</span>
               <span>
-                Window: {activeAccount.oldest_synced_date ? `Since ${formatWindowDate(activeAccount.oldest_synced_date)}` : `Last ${activeAccount.sync_window_days || 90} days`}
+                Window:{' '}
+                {activeAccount.oldest_synced_date
+                  ? `Since ${formatWindowDate(activeAccount.oldest_synced_date)}`
+                  : `Last ${activeAccount.sync_window_days || 90} days`}
               </span>
               {activeAccount.last_synced_at && (
                 <>
@@ -622,7 +900,7 @@ export const MailWorkspace: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleSyncNow}
@@ -637,7 +915,7 @@ export const MailWorkspace: React.FC = () => {
             type="button"
             onClick={handleLoadOlderHistory}
             disabled={backfilling || !activeAccount}
-            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {backfilling ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0070F2]" /> : <History className="w-3.5 h-3.5" />}
             <span>{backfilling ? 'Loading...' : 'Load Older History'}</span>
@@ -645,11 +923,20 @@ export const MailWorkspace: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => (activeAccount ? openSettingsForAccount(activeAccount) : openSettingsForNew())}
+            onClick={() => openSettings('signature')}
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <PenLine className="w-3.5 h-3.5 text-[#0070F2]" />
+            <span>E-Signature</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openSettings(activeAccount ? 'accounts' : 'accounts')}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Settings className="w-3.5 h-3.5" />
-            <span>Mailbox Settings</span>
+            <span>Settings</span>
           </button>
         </div>
       </div>
@@ -682,9 +969,9 @@ export const MailWorkspace: React.FC = () => {
         </div>
       )}
 
-      {/* 3-Pane Gmail-Style Body */}
+      {/* 3-Pane Lark Mail Workspace Body */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Pane 1: Folder Rail */}
+        {/* Pane 1: Lark Navigation Rail (Smart Views + Mailboxes) */}
         <aside className="w-48 lg:w-56 border-r border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/60 flex flex-col shrink-0">
           <div className="p-3">
             <button
@@ -697,62 +984,114 @@ export const MailWorkspace: React.FC = () => {
             </button>
           </div>
 
-          <nav aria-label="Mail folders" className="flex-1 overflow-y-auto px-2 space-y-0.5">
-            {folderItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = folder === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setFolder(item.id);
-                    setPage(1);
-                    setSelectedId(null);
-                  }}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    isActive
-                      ? 'bg-[#0070F2]/10 dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-blue-300 font-semibold'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {item.count !== undefined && (
-                    <span className="text-[11px] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
-                      {item.count}
+          <nav aria-label="Mail navigation" className="flex-1 overflow-y-auto px-2 pb-3 space-y-4">
+            {/* Mailboxes Section */}
+            <div className="space-y-0.5">
+              <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                Mailboxes
+              </p>
+              {folderItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = folder === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setFolder(item.id);
+                      setPage(1);
+                      setSelectedId(null);
+                      setCheckedIds(new Set());
+                    }}
+                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-[#0070F2]/10 dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-blue-300 font-semibold'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{item.label}</span>
                     </span>
-                  )}
-                </button>
-              );
-            })}
+                    {item.count !== undefined && (
+                      <span className="text-[11px] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Smart Views Section */}
+            <div className="space-y-0.5 pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
+              <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                Smart Views
+              </p>
+              {smartViewItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = folder === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setFolder(item.id);
+                      setPage(1);
+                      setSelectedId(null);
+                      setCheckedIds(new Set());
+                    }}
+                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-[#0070F2]/10 dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-blue-300 font-semibold'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.count !== undefined && (
+                      <span className="text-[11px] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </nav>
 
-          {/* Sync Window Footer */}
-          <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2 text-[11px] text-slate-500 dark:text-slate-400">
-            <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-medium">
-              <ShieldCheck className="w-3.5 h-3.5 text-[#0070F2] shrink-0" />
-              <span className="truncate">Super Admin Only</span>
-            </div>
+          {/* Rail Footer */}
+          <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-1.5 text-[11px] text-slate-500 dark:text-slate-400">
             {activeAccount ? (
-              <div className="space-y-1 tabular-nums">
-                <p className="truncate">
+              <>
+                <p className="truncate tabular-nums">
                   Synced since {formatWindowDate(activeAccount.oldest_synced_date)}
                 </p>
-                <button
-                  type="button"
-                  onClick={openSettingsForNew}
-                  className="text-[#0070F2] dark:text-blue-400 hover:underline font-medium cursor-pointer"
-                >
-                  + Add cPanel Mailbox
-                </button>
-              </div>
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openSettings('signature')}
+                    className="text-[#0070F2] dark:text-blue-400 hover:underline font-medium cursor-pointer"
+                  >
+                    Edit E-Signature
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowShortcuts((v) => !v)}
+                    className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                    title="Keyboard shortcuts (?)"
+                    aria-label="Keyboard shortcuts"
+                  >
+                    <Keyboard className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </>
             ) : (
               <button
                 type="button"
-                onClick={openSettingsForNew}
+                onClick={() => openSettings('accounts')}
                 className="text-[#0070F2] dark:text-blue-400 hover:underline font-medium cursor-pointer"
               >
                 Connect cPanel Mailbox
@@ -761,22 +1100,24 @@ export const MailWorkspace: React.FC = () => {
           </div>
         </aside>
 
-        {/* Pane 2: Searchable Thread List */}
+        {/* Pane 2: Searchable Thread List & Bulk Triage Bar */}
         <section
-          className={`w-full md:w-80 lg:w-[360px] border-r border-slate-200 dark:border-slate-800 flex flex-col shrink-0 bg-white dark:bg-slate-900 ${
+          className={`w-full md:w-84 lg:w-[385px] border-r border-slate-200 dark:border-slate-800 flex flex-col shrink-0 bg-white dark:bg-slate-900 ${
             selectedId ? 'hidden md:flex' : 'flex'
           }`}
         >
-          {/* Search Input */}
-          <div className="p-2.5 border-b border-slate-200 dark:border-slate-800">
+          {/* Search + Quick Operator Filters */}
+          <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 space-y-2">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                ref={searchInputRef}
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder={`Search ${folder}...`}
+                placeholder={`Search ${FOLDER_LABELS[folder]}... (press /)`}
                 className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                aria-label="Search emails"
               />
               {searchInput && (
                 <button
@@ -789,7 +1130,189 @@ export const MailWorkspace: React.FC = () => {
                 </button>
               )}
             </div>
+
+            {/* Quick Search Operator Buttons */}
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+              {[
+                { label: 'Unread', token: 'is:unread' },
+                { label: 'Flagged', token: 'is:flagged' },
+                { label: 'Has File', token: 'has:attachment' },
+                { label: 'Linked', token: 'is:linked' },
+              ].map((op) => {
+                const active = searchInput.toLowerCase().includes(op.token);
+                return (
+                  <button
+                    key={op.token}
+                    type="button"
+                    onClick={() => toggleSearchOperator(op.token)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-[#0070F2] text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {op.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
+
+          {/* Bulk Selection & Triage Strip */}
+          {activeAccount && messages.length > 0 && (
+            <div className="px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/80 flex items-center justify-between gap-2 relative shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={toggleSelectAll}
+                  className="text-slate-500 hover:text-[#0070F2] cursor-pointer shrink-0"
+                  aria-label={allOnPageSelected ? 'Deselect all messages' : 'Select all messages on page'}
+                >
+                  {allOnPageSelected ? (
+                    <CheckSquare className="w-4 h-4 text-[#0070F2]" />
+                  ) : (
+                    <Square className="w-4 h-4" />
+                  )}
+                </button>
+                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums truncate">
+                  {checkedIds.size > 0
+                    ? `${checkedIds.size} selected`
+                    : `${FOLDER_LABELS[folder]} · ${totalItems}`}
+                </span>
+              </div>
+
+              {checkedIds.size > 0 && (
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => void handleBulkAction('mark_read')}
+                    className="p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    title="Mark selected as read"
+                    aria-label="Mark selected as read"
+                  >
+                    <MailOpen className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => void handleBulkAction('mark_unread')}
+                    className="p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    title="Mark selected as unread"
+                    aria-label="Mark selected as unread"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => void handleBulkAction('flag')}
+                    className="p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    title="Flag selected"
+                    aria-label="Flag selected"
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => void handleBulkAction('archive')}
+                    className="p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    title="Archive selected"
+                    aria-label="Archive selected"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => {
+                      setShowBulkSnooze((v) => !v);
+                      setShowBulkMove(false);
+                    }}
+                    className={`p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer ${
+                      showBulkSnooze ? 'text-[#0070F2] bg-blue-50 dark:bg-blue-950/40' : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                    title="Snooze / Follow-up"
+                    aria-label="Snooze selected"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => {
+                      setShowBulkMove((v) => !v);
+                      setShowBulkSnooze(false);
+                    }}
+                    className={`p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer ${
+                      showBulkMove ? 'text-[#0070F2] bg-blue-50 dark:bg-blue-950/40' : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                    title="Move to folder"
+                    aria-label="Move selected to folder"
+                  >
+                    <FolderInput className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => void handleBulkAction('delete')}
+                    className="p-1.5 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-600 hover:text-rose-600 dark:text-slate-300 cursor-pointer"
+                    title="Delete selected"
+                    aria-label="Delete selected"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Bulk Snooze Popover */}
+              {showBulkSnooze && checkedIds.size > 0 && (
+                <div className="absolute right-2 top-9 z-20 w-60 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-2 space-y-1">
+                  <p className="px-2 py-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Snooze {checkedIds.size} conversation{checkedIds.size === 1 ? '' : 's'}
+                  </p>
+                  {snoozePresets.map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => void handleBulkAction('snooze', { snoozed_until: p.iso })}
+                      className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 text-xs cursor-pointer"
+                    >
+                      <span className="font-medium text-slate-800 dark:text-slate-200">{p.label}</span>
+                      <span className="text-[11px] tabular-nums text-slate-400">{p.subtitle}</span>
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => void handleBulkAction('unsnooze')}
+                    className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-[#0070F2] dark:text-blue-400 border-t border-slate-100 dark:border-slate-800 mt-1 pt-2 cursor-pointer"
+                  >
+                    Clear Snooze (Return to Inbox)
+                  </button>
+                </div>
+              )}
+
+              {/* Bulk Move Folder Popover */}
+              {showBulkMove && checkedIds.size > 0 && (
+                <div className="absolute right-2 top-9 z-20 w-44 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 space-y-0.5">
+                  <p className="px-2 py-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Move to folder
+                  </p>
+                  {(['inbox', 'archive', 'trash'] as const).map((target) => (
+                    <button
+                      key={target}
+                      type="button"
+                      onClick={() => void handleBulkAction('move', { folder: target })}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+                    >
+                      {FOLDER_LABELS[target]}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Message Rows */}
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -806,12 +1329,12 @@ export const MailWorkspace: React.FC = () => {
                     Connect Your cPanel Mailbox
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Add your cPanel IMAP and SMTP details to sync the last 90 days of correspondence, send emails, and link threads to cases or mortgages.
+                    Add your cPanel IMAP and SMTP details to sync the last 90 days of correspondence, configure e-signatures, and link threads to cases or mortgages.
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={openSettingsForNew}
+                  onClick={() => openSettings('accounts')}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition-colors cursor-pointer"
                 >
                   <Settings className="w-3.5 h-3.5" />
@@ -832,7 +1355,9 @@ export const MailWorkspace: React.FC = () => {
               <div className="p-6 text-center space-y-2.5">
                 <Inbox className="w-7 h-7 text-slate-300 dark:text-slate-700 mx-auto" />
                 <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                  {searchQuery ? `No emails matching "${searchQuery}"` : `No emails in ${folder}`}
+                  {searchQuery
+                    ? `No emails matching "${searchQuery}"`
+                    : `No emails in ${FOLDER_LABELS[folder]}`}
                 </p>
                 {folder === 'inbox' && !searchQuery && (
                   <button
@@ -849,10 +1374,13 @@ export const MailWorkspace: React.FC = () => {
             ) : (
               messages.map((msg) => {
                 const isSelected = selectedId === msg.id;
+                const isChecked = checkedIds.has(msg.id);
                 const displaySender =
-                  folder === 'sent' || folder === 'drafts'
+                  msg.folder === 'sent' || msg.folder === 'drafts' || msg.folder === 'scheduled'
                     ? `To: ${msg.to_addresses || '(No recipient)'}`
                     : msg.from_name || msg.from_email || 'Unknown';
+                const threadCount = Number(msg.thread_count || 1);
+
                 return (
                   <div
                     key={msg.id}
@@ -879,16 +1407,35 @@ export const MailWorkspace: React.FC = () => {
                         }
                       }
                     }}
-                    className={`px-3.5 py-2.5 cursor-pointer transition-colors select-none ${
+                    className={`group px-3 py-2.5 cursor-pointer transition-colors select-none ${
                       isSelected
                         ? 'bg-blue-50/90 dark:bg-blue-950/35'
-                        : !msg.is_read
-                          ? 'bg-slate-50/80 dark:bg-slate-800/35 hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        : isChecked
+                          ? 'bg-blue-50/50 dark:bg-blue-950/20'
+                          : !msg.is_read
+                            ? 'bg-slate-50/80 dark:bg-slate-800/35 hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={(e) => toggleRowCheck(msg.id, e)}
+                          className={`p-0.5 shrink-0 cursor-pointer transition-opacity ${
+                            isChecked
+                              ? 'text-[#0070F2] opacity-100'
+                              : 'text-slate-300 dark:text-slate-600 hover:text-slate-600 dark:hover:text-slate-300'
+                          }`}
+                          aria-label={isChecked ? 'Unselect message' : 'Select message'}
+                        >
+                          {isChecked ? (
+                            <CheckSquare className="w-3.5 h-3.5" />
+                          ) : (
+                            <Square className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+
                         <button
                           type="button"
                           onClick={(e) => void handleToggleStar(msg, e)}
@@ -901,6 +1448,20 @@ export const MailWorkspace: React.FC = () => {
                         >
                           <Star className={`w-3.5 h-3.5 ${msg.is_starred ? 'fill-amber-400' : ''}`} />
                         </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => void handleToggleFlag(msg, e)}
+                          className={`p-0.5 shrink-0 cursor-pointer ${
+                            msg.is_flagged
+                              ? 'text-rose-500'
+                              : 'text-slate-300 dark:text-slate-600 hover:text-rose-400'
+                          }`}
+                          aria-label={msg.is_flagged ? 'Remove follow-up flag' : 'Flag for follow-up'}
+                        >
+                          <Flag className={`w-3 h-3 ${msg.is_flagged ? 'fill-rose-500' : ''}`} />
+                        </button>
+
                         <span
                           className={`text-xs truncate ${
                             !msg.is_read
@@ -910,19 +1471,30 @@ export const MailWorkspace: React.FC = () => {
                         >
                           {displaySender}
                         </span>
+
+                        {threadCount > 1 && (
+                          <span
+                            className="inline-flex items-center gap-0.5 text-[11px] font-semibold tabular-nums text-slate-500 dark:text-slate-400 shrink-0"
+                            title={`${threadCount} messages in thread`}
+                          >
+                            <MessagesSquare className="w-3 h-3" />
+                            <span>{threadCount}</span>
+                          </span>
+                        )}
                       </div>
+
                       <div className="flex items-center gap-1.5 shrink-0">
                         {msg.has_attachments && (
                           <Paperclip className="w-3 h-3 text-slate-400" aria-label="Has attachments" />
                         )}
                         <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                          {formatShortMailDate(msg.date_sent)}
+                          {formatShortMailDate(msg.scheduled_send_at || msg.date_sent)}
                         </span>
                       </div>
                     </div>
 
                     <p
-                      className={`text-xs truncate mt-0.5 pl-5 ${
+                      className={`text-xs truncate mt-0.5 pl-10 ${
                         !msg.is_read
                           ? 'font-semibold text-slate-900 dark:text-slate-100'
                           : 'text-slate-800 dark:text-slate-200'
@@ -930,20 +1502,36 @@ export const MailWorkspace: React.FC = () => {
                     >
                       {msg.subject || '(No Subject)'}
                     </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 pl-5">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 pl-10">
                       {msg.snippet || 'No preview available'}
                     </p>
 
-                    {(msg.linked_case_label || msg.linked_mortgage_label) && (
-                      <div className="mt-1 pl-5 flex items-center gap-2 text-[11px] text-[#0057D2] dark:text-blue-400 truncate">
+                    {/* Clean Unboxed Metadata Line (Matter Link / Snooze / Scheduled) */}
+                    {(msg.linked_case_label ||
+                      msg.linked_mortgage_label ||
+                      msg.snoozed_until ||
+                      msg.scheduled_send_at) && (
+                      <div className="mt-1 pl-10 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] truncate">
+                        {msg.scheduled_send_at && msg.folder === 'scheduled' && (
+                          <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-medium tabular-nums">
+                            <CalendarClock className="w-3 h-3 shrink-0" />
+                            <span>Scheduled {formatShortMailDate(msg.scheduled_send_at)}</span>
+                          </span>
+                        )}
+                        {msg.snoozed_until && (
+                          <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-medium tabular-nums">
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span>Follow-up {formatShortMailDate(msg.snoozed_until)}</span>
+                          </span>
+                        )}
                         {msg.linked_case_label && (
-                          <span className="inline-flex items-center gap-1 truncate">
+                          <span className="inline-flex items-center gap-1 text-[#0057D2] dark:text-blue-400 truncate">
                             <Briefcase className="w-3 h-3 shrink-0" />
                             <span className="truncate">{msg.linked_case_label}</span>
                           </span>
                         )}
                         {msg.linked_mortgage_label && (
-                          <span className="inline-flex items-center gap-1 truncate">
+                          <span className="inline-flex items-center gap-1 text-[#0057D2] dark:text-blue-400 truncate">
                             <Landmark className="w-3 h-3 shrink-0" />
                             <span className="truncate">{msg.linked_mortgage_label}</span>
                           </span>
@@ -956,7 +1544,7 @@ export const MailWorkspace: React.FC = () => {
             )}
           </div>
 
-          {/* List Pagination / Backfill Footer */}
+          {/* List Pagination Footer */}
           {activeAccount && (
             <div className="px-3 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
               <span>
@@ -998,13 +1586,16 @@ export const MailWorkspace: React.FC = () => {
           }`}
         >
           {!selectedId ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 dark:text-slate-400 space-y-2">
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 dark:text-slate-400 space-y-2.5">
               <MailOpen className="w-9 h-9 text-slate-300 dark:text-slate-700" />
               <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
                 Select a conversation to read
               </p>
-              <p className="text-xs max-w-sm">
-                Messages synced from cPanel appear here with attachments, reply threading, and optional links to firm cases or mortgages.
+              <p className="text-xs max-w-sm leading-relaxed">
+                Use <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">j</span> /{' '}
+                <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">k</span> to navigate,{' '}
+                <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">/</span> to search, or{' '}
+                <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">c</span> to compose a new message.
               </p>
             </div>
           ) : loadingDetail ? (
@@ -1019,7 +1610,7 @@ export const MailWorkspace: React.FC = () => {
           ) : (
             <>
               {/* Reading Pane Action Toolbar */}
-              <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0 relative">
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <button
                     type="button"
@@ -1059,7 +1650,11 @@ export const MailWorkspace: React.FC = () => {
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() => setLinkModalOpen((v) => !v)}
+                    onClick={() => {
+                      setLinkModalOpen((v) => !v);
+                      setShowDetailSnooze(false);
+                      setShowDetailMove(false);
+                    }}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       linkModalOpen || selectedMessage.linked_case_id || selectedMessage.linked_mortgage_id
                         ? 'border-[#0070F2] text-[#0070F2] dark:text-blue-400 bg-blue-50/70 dark:bg-blue-950/30'
@@ -1069,30 +1664,80 @@ export const MailWorkspace: React.FC = () => {
                     <Link2 className="w-3.5 h-3.5" />
                     <span>Link Matter</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleFlag(selectedMessage)}
+                    className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    title={selectedMessage.is_flagged ? 'Remove follow-up flag (f)' : 'Flag for follow-up (f)'}
+                    aria-label={selectedMessage.is_flagged ? 'Remove follow-up flag' : 'Flag for follow-up'}
+                  >
+                    <Flag
+                      className={`w-4 h-4 ${selectedMessage.is_flagged ? 'text-rose-500 fill-rose-500' : ''}`}
+                    />
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => void handleToggleStar(selectedMessage)}
                     className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
-                    title={selectedMessage.is_starred ? 'Unstar' : 'Star'}
+                    title={selectedMessage.is_starred ? 'Unstar (s)' : 'Star (s)'}
+                    aria-label={selectedMessage.is_starred ? 'Unstar' : 'Star'}
                   >
                     <Star
                       className={`w-4 h-4 ${selectedMessage.is_starred ? 'text-amber-500 fill-amber-400' : ''}`}
                     />
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDetailSnooze((v) => !v);
+                      setShowDetailMove(false);
+                      setLinkModalOpen(false);
+                    }}
+                    className={`p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer ${
+                      showDetailSnooze || selectedMessage.snoozed_until
+                        ? 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                    title="Snooze / Follow-up"
+                    aria-label="Snooze conversation"
+                  >
+                    <Clock className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDetailMove((v) => !v);
+                      setShowDetailSnooze(false);
+                      setLinkModalOpen(false);
+                    }}
+                    className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    title="Move to folder"
+                    aria-label="Move to folder"
+                  >
+                    <FolderInput className="w-4 h-4" />
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => void handleToggleRead(selectedMessage)}
                     className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                     title={selectedMessage.is_read ? 'Mark as unread' : 'Mark as read'}
+                    aria-label={selectedMessage.is_read ? 'Mark as unread' : 'Mark as read'}
                   >
                     <MailOpen className="w-4 h-4" />
                   </button>
+
                   {selectedMessage.folder === 'trash' ? (
                     <button
                       type="button"
                       onClick={() => void handleRestoreFromTrash(selectedMessage)}
                       className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                       title="Restore to Inbox"
+                      aria-label="Restore to Inbox"
                     >
                       <RotateCcw className="w-4 h-4" />
                     </button>
@@ -1101,195 +1746,266 @@ export const MailWorkspace: React.FC = () => {
                       type="button"
                       onClick={() => void handleArchiveToggle(selectedMessage)}
                       className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
-                      title={selectedMessage.is_archived ? 'Move to Inbox' : 'Archive'}
+                      title={selectedMessage.is_archived ? 'Move to Inbox' : 'Archive (e)'}
+                      aria-label={selectedMessage.is_archived ? 'Move to Inbox' : 'Archive'}
                     >
                       <Archive className="w-4 h-4" />
                     </button>
                   )}
+
                   <button
                     type="button"
-                    onClick={() => void handleTrashOrDelete(selectedMessage, selectedMessage.folder === 'trash')}
-                    className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-600 hover:text-rose-600 dark:text-slate-300 dark:hover:text-rose-400 cursor-pointer"
+                    onClick={() =>
+                      void handleTrashOrDelete(selectedMessage, selectedMessage.folder === 'trash')
+                    }
+                    className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-600 hover:text-rose-600 dark:text-slate-300 cursor-pointer"
                     title={selectedMessage.folder === 'trash' ? 'Delete permanently' : 'Move to Trash'}
+                    aria-label={selectedMessage.folder === 'trash' ? 'Delete permanently' : 'Move to Trash'}
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
-              </div>
 
-              {/* Scrollable Message Content */}
-              <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
-                {/* Inline Link Matter Drawer */}
-                {linkModalOpen && (
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-4 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                        Link Email to Case or Mortgage File
-                      </span>
+                {/* Single-message Snooze Popover */}
+                {showDetailSnooze && (
+                  <div className="absolute right-12 top-12 z-20 w-64 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-2.5 space-y-1">
+                    <p className="px-2 py-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      Snooze &amp; Follow-up Reminder
+                    </p>
+                    {snoozePresets.map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => void handleSnoozeSingle(selectedMessage, p.iso)}
+                        className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 text-xs cursor-pointer"
+                      >
+                        <span className="font-medium text-slate-800 dark:text-slate-200">{p.label}</span>
+                        <span className="text-[11px] tabular-nums text-slate-400">{p.subtitle}</span>
+                      </button>
+                    ))}
+                    {selectedMessage.snoozed_until && (
                       <button
                         type="button"
-                        onClick={() => setLinkModalOpen(false)}
-                        className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                        onClick={() => void handleSnoozeSingle(selectedMessage, '')}
+                        className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-[#0070F2] dark:text-blue-400 border-t border-slate-100 dark:border-slate-800 mt-1 pt-2 cursor-pointer"
                       >
-                        Close
+                        Clear Snooze
                       </button>
-                    </div>
-                    <input
-                      type="text"
-                      value={linkSearch}
-                      onChange={(e) => setLinkSearch(e.target.value)}
-                      placeholder="Search case number, borrower, PRN, RIM..."
-                      className="w-full px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
-                    />
-                    {loadingLinkTargets ? (
-                      <div className="flex items-center gap-2 text-xs text-slate-500 py-2">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Searching cases and mortgages...</span>
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 max-h-52 overflow-y-auto">
-                        <div>
-                          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
-                            Cases ({linkTargets.cases.length})
-                          </p>
-                          <div className="space-y-1">
-                            {linkTargets.cases.length === 0 ? (
-                              <p className="text-xs text-slate-400">No matching cases.</p>
-                            ) : (
-                              linkTargets.cases.slice(0, 10).map((c) => (
-                                <button
-                                  key={c.id}
-                                  type="button"
-                                  disabled={savingLink}
-                                  onClick={() =>
-                                    void handleSaveLink({
-                                      linked_case_id: c.id,
-                                      linked_case_label: c.label,
-                                    })
-                                  }
-                                  className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
-                                    selectedMessage.linked_case_id === c.id
-                                      ? 'bg-[#0070F2] text-white'
-                                      : 'hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
-                                  }`}
-                                >
-                                  <div className="font-medium truncate">{c.label}</div>
-                                  <div
-                                    className={`text-[11px] truncate ${
-                                      selectedMessage.linked_case_id === c.id
-                                        ? 'text-blue-100'
-                                        : 'text-slate-500 dark:text-slate-400'
-                                    }`}
-                                  >
-                                    {c.subtitle}
-                                  </div>
-                                </button>
-                              ))
-                            )}
-                          </div>
-                        </div>
-
-                        <div>
-                          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
-                            Mortgages — FTB, OPB &amp; Centenary ({linkTargets.mortgages.length})
-                          </p>
-                          <div className="space-y-1">
-                            {linkTargets.mortgages.length === 0 ? (
-                              <p className="text-xs text-slate-400">No matching mortgages.</p>
-                            ) : (
-                              linkTargets.mortgages.slice(0, 10).map((m) => (
-                                <button
-                                  key={`${m.collection}:${m.id}`}
-                                  type="button"
-                                  disabled={savingLink}
-                                  onClick={() =>
-                                    void handleSaveLink({
-                                      linked_mortgage_id: m.id,
-                                      linked_mortgage_collection: m.collection,
-                                      linked_mortgage_label: m.label,
-                                    })
-                                  }
-                                  className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
-                                    selectedMessage.linked_mortgage_id === m.id
-                                      ? 'bg-[#0070F2] text-white'
-                                      : 'hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
-                                  }`}
-                                >
-                                  <div className="font-medium truncate">{m.label}</div>
-                                  <div
-                                    className={`text-[11px] truncate ${
-                                      selectedMessage.linked_mortgage_id === m.id
-                                        ? 'text-blue-100'
-                                        : 'text-slate-500 dark:text-slate-400'
-                                    }`}
-                                  >
-                                    {m.subtitle}
-                                  </div>
-                                </button>
-                              ))
-                            )}
-                          </div>
-                        </div>
-                      </div>
                     )}
                   </div>
                 )}
 
-                {/* Subject & Metadata Header */}
-                <div className="space-y-3 pb-4 border-b border-slate-200 dark:border-slate-800">
-                  <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 leading-snug">
-                    {selectedMessage.subject || '(No Subject)'}
-                  </h2>
+                {/* Single-message Move Folder Popover */}
+                {showDetailMove && (
+                  <div className="absolute right-8 top-12 z-20 w-44 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 space-y-0.5">
+                    <p className="px-2 py-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      Move to folder
+                    </p>
+                    {(['inbox', 'archive', 'trash'] as const).map((target) => (
+                      <button
+                        key={target}
+                        type="button"
+                        onClick={() => void handleMoveSingle(selectedMessage, target)}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+                      >
+                        {FOLDER_LABELS[target]}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
 
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="space-y-0.5 text-xs min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-semibold text-slate-900 dark:text-slate-100">
-                          {selectedMessage.from_name || selectedMessage.from_email}
-                        </span>
-                        {selectedMessage.from_email && (
-                          <span className="text-slate-500 dark:text-slate-400">
-                            &lt;{selectedMessage.from_email}&gt;
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-slate-500 dark:text-slate-400 break-words">
-                        To: {selectedMessage.to_addresses || '—'}
-                      </p>
-                      {selectedMessage.cc_addresses && (
-                        <p className="text-slate-500 dark:text-slate-400 break-words">
-                          Cc: {selectedMessage.cc_addresses}
+              {/* Scheduled Send Action Banner */}
+              {(selectedMessage.folder === 'scheduled' || selectedMessage.schedule_status === 'scheduled') && (
+                <div className="px-5 py-2.5 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                  <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
+                    <CalendarClock className="w-4 h-4 shrink-0" />
+                    <span>
+                      Queued to send on{' '}
+                      <strong className="tabular-nums">
+                        {formatFullMailDate(selectedMessage.scheduled_send_at)}
+                      </strong>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={scheduledActionBusy}
+                      onClick={() => void handleSendScheduledNow(selectedMessage)}
+                      className="px-3 py-1 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 text-white font-medium cursor-pointer"
+                    >
+                      Send Now
+                    </button>
+                    <button
+                      type="button"
+                      disabled={scheduledActionBusy}
+                      onClick={() => void handleCancelScheduled(selectedMessage)}
+                      className="px-3 py-1 rounded-md border border-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 font-medium cursor-pointer"
+                    >
+                      Cancel &amp; Edit Draft
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Snoozed Reminder Banner */}
+              {selectedMessage.snoozed_until && (
+                <div className="px-5 py-2 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs shrink-0">
+                  <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
+                    <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>
+                      Follow-up reminder set for{' '}
+                      <strong className="tabular-nums">
+                        {formatFullMailDate(selectedMessage.snoozed_until)}
+                      </strong>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleSnoozeSingle(selectedMessage, '')}
+                    className="text-[#0070F2] dark:text-blue-400 hover:underline font-medium cursor-pointer"
+                  >
+                    Unsnooze to Inbox
+                  </button>
+                </div>
+              )}
+
+              {/* Link Matter Popover inside Reading Pane */}
+              {linkModalOpen && (
+                <div className="px-5 py-3 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 space-y-2.5 shrink-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      Link Conversation to Litigation Case or Mortgage File
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setLinkModalOpen(false)}
+                      className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={linkSearch}
+                    onChange={(e) => setLinkSearch(e.target.value)}
+                    placeholder="Search case number, client, borrower, PRN, or Centenary RIM..."
+                    className="w-full px-3 py-1.5 text-xs rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                  />
+                  {loadingLinkTargets ? (
+                    <div className="flex items-center gap-2 text-xs text-slate-500 py-1">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Searching firm matters...</span>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 max-h-44 overflow-y-auto">
+                      <div>
+                        <p className="text-[11px] font-semibold text-slate-500 mb-1">
+                          Litigation Cases ({linkTargets.cases.length})
                         </p>
-                      )}
-                    </div>
+                        <div className="space-y-1">
+                          {linkTargets.cases.slice(0, 8).map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              disabled={savingLink}
+                              onClick={() =>
+                                void handleSaveLink({
+                                  linked_case_id: c.id,
+                                  linked_case_label: c.label,
+                                })
+                              }
+                              className={`w-full text-left px-2 py-1.5 rounded text-xs transition-colors cursor-pointer ${
+                                selectedMessage.linked_case_id === c.id
+                                  ? 'bg-[#0070F2] text-white'
+                                  : 'hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              <div className="font-medium truncate">{c.label}</div>
+                              <div
+                                className={`text-[11px] truncate ${
+                                  selectedMessage.linked_case_id === c.id
+                                    ? 'text-blue-100'
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                {c.subtitle}
+                              </div>
+                            </button>
+                          ))}
+                          {linkTargets.cases.length === 0 && (
+                            <p className="text-xs text-slate-400">No matching cases.</p>
+                          )}
+                        </div>
+                      </div>
 
-                    <div className="flex flex-col items-end gap-1 shrink-0">
-                      <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                        {formatFullMailDate(selectedMessage.date_sent)}
-                      </span>
-                      {selectedMessage.html_body && selectedMessage.text_body && (
-                        <button
-                          type="button"
-                          onClick={() => setViewPlainText((v) => !v)}
-                          className="text-[11px] font-medium text-[#0070F2] dark:text-blue-400 hover:underline cursor-pointer"
-                        >
-                          {viewPlainText ? 'View formatted HTML' : 'View plain text'}
-                        </button>
-                      )}
+                      <div>
+                        <p className="text-[11px] font-semibold text-slate-500 mb-1">
+                          Mortgages — FTB / OPB / Centenary ({linkTargets.mortgages.length})
+                        </p>
+                        <div className="space-y-1">
+                          {linkTargets.mortgages.slice(0, 8).map((m) => (
+                            <button
+                              key={`${m.collection}:${m.id}`}
+                              type="button"
+                              disabled={savingLink}
+                              onClick={() =>
+                                void handleSaveLink({
+                                  linked_mortgage_id: m.id,
+                                  linked_mortgage_collection: m.collection,
+                                  linked_mortgage_label: m.label,
+                                })
+                              }
+                              className={`w-full text-left px-2 py-1.5 rounded text-xs transition-colors cursor-pointer ${
+                                selectedMessage.linked_mortgage_id === m.id
+                                  ? 'bg-[#0070F2] text-white'
+                                  : 'hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              <div className="font-medium truncate">{m.label}</div>
+                              <div
+                                className={`text-[11px] truncate ${
+                                  selectedMessage.linked_mortgage_id === m.id
+                                    ? 'text-blue-100'
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                {m.subtitle}
+                              </div>
+                            </button>
+                          ))}
+                          {linkTargets.mortgages.length === 0 && (
+                            <p className="text-xs text-slate-400">No matching mortgages.</p>
+                          )}
+                        </div>
+                      </div>
                     </div>
+                  )}
+                </div>
+              )}
+
+              {/* Scrollable Email Content + Thread */}
+              <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+                {/* Subject & Linked Matter Summary */}
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-3">
+                    <h2 className="text-lg font-semibold text-slate-950 dark:text-white leading-snug">
+                      {selectedMessage.subject || '(No Subject)'}
+                    </h2>
+                    {threadMessages.length > 0 && (
+                      <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0 mt-1">
+                        {threadMessages.length + 1} messages
+                      </span>
+                    )}
                   </div>
 
-                  {/* Linked Case / Mortgage Metadata */}
-                  {(selectedMessage.linked_case_id || selectedMessage.linked_mortgage_id) && (
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs">
-                      {selectedMessage.linked_case_id && (
-                        <div className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
+                  {(selectedMessage.linked_case_label || selectedMessage.linked_mortgage_label) && (
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                      {selectedMessage.linked_case_label && (
+                        <span className="inline-flex items-center gap-1.5">
                           <Briefcase className="w-3.5 h-3.5 text-[#0070F2]" />
-                          <span>
-                            Linked Case:{' '}
-                            <strong className="font-semibold">
-                              {selectedMessage.linked_case_label || selectedMessage.linked_case_id}
-                            </strong>
+                          <span className="font-medium text-slate-800 dark:text-slate-100">
+                            Case: {selectedMessage.linked_case_label}
                           </span>
                           <button
                             type="button"
@@ -1301,16 +2017,13 @@ export const MailWorkspace: React.FC = () => {
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
-                        </div>
+                        </span>
                       )}
-                      {selectedMessage.linked_mortgage_id && (
-                        <div className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
+                      {selectedMessage.linked_mortgage_label && (
+                        <span className="inline-flex items-center gap-1.5">
                           <Landmark className="w-3.5 h-3.5 text-[#0070F2]" />
-                          <span>
-                            Linked Mortgage:{' '}
-                            <strong className="font-semibold">
-                              {selectedMessage.linked_mortgage_label || selectedMessage.linked_mortgage_id}
-                            </strong>
+                          <span className="font-medium text-slate-800 dark:text-slate-100">
+                            Mortgage: {selectedMessage.linked_mortgage_label}
                           </span>
                           <button
                             type="button"
@@ -1326,22 +2039,57 @@ export const MailWorkspace: React.FC = () => {
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
-                        </div>
+                        </span>
                       )}
                     </div>
                   )}
                 </div>
 
-                {/* Attachments */}
+                {/* Message Sender Metadata Header */}
+                <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {selectedMessage.from_name || selectedMessage.from_email}
+                      </span>
+                      {selectedMessage.from_email && (
+                        <span className="text-xs text-slate-500 dark:text-slate-400">
+                          &lt;{selectedMessage.from_email}&gt;
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
+                      To: {selectedMessage.to_addresses || '—'}
+                      {selectedMessage.cc_addresses ? ` · Cc: ${selectedMessage.cc_addresses}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      {formatFullMailDate(selectedMessage.date_sent)}
+                    </span>
+                    {selectedMessage.html_body && (
+                      <button
+                        type="button"
+                        onClick={() => setViewPlainText((v) => !v)}
+                        className="text-[11px] font-medium text-slate-500 hover:text-[#0070F2] dark:hover:text-blue-400 underline cursor-pointer"
+                      >
+                        {viewPlainText ? 'Rich HTML' : 'Plain Text'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Attachments Strip */}
                 {selectedMessage.attachments_json && selectedMessage.attachments_json.length > 0 && (
-                  <div className="space-y-2 pb-4 border-b border-slate-200 dark:border-slate-800">
+                  <div className="space-y-2">
                     <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                       Attachments ({selectedMessage.attachments_json.length})
                     </p>
                     <div className="flex flex-wrap gap-2">
                       {selectedMessage.attachments_json.map((att) => (
                         <button
-                          key={`${att.index}-${att.filename}`}
+                          key={`${selectedMessage.id}-att-${att.index}`}
                           type="button"
                           onClick={() =>
                             void MailService.downloadAttachment(
@@ -1369,45 +2117,46 @@ export const MailWorkspace: React.FC = () => {
                   </div>
                 )}
 
-                {/* Email Body (Sandboxed Iframe for HTML or Plain Text) */}
+                {/* Safe Email Body Renderer (Sandboxed iframe for HTML) */}
                 <div>
                   {selectedMessage.html_body && !viewPlainText ? (
                     <iframe
-                      title={`Email content: ${selectedMessage.subject}`}
+                      title={selectedMessage.subject || 'Email body'}
                       sandbox="allow-popups allow-popups-to-escape-sandbox"
                       srcDoc={buildSandboxedEmailDocument(selectedMessage.html_body, isDark)}
-                      className="w-full min-h-[340px] border-0 rounded-lg bg-white dark:bg-slate-900"
+                      className="w-full min-h-[340px] h-[50vh] border-0 bg-transparent rounded"
                     />
                   ) : (
-                    <pre className="whitespace-pre-wrap font-sans text-sm text-slate-800 dark:text-slate-200 leading-relaxed break-words">
-                      {selectedMessage.text_body || selectedMessage.snippet || '(Empty message body)'}
+                    <pre className="whitespace-pre-wrap font-sans text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+                      {selectedMessage.text_body || selectedMessage.snippet || '(Empty message)'}
                     </pre>
                   )}
                 </div>
 
-                {/* Prior Thread Messages */}
+                {/* Thread History */}
                 {threadMessages.length > 0 && (
-                  <div className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-3">
-                    <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                    <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                       Earlier in this thread ({threadMessages.length})
                     </p>
-                    <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                      {threadMessages.map((tm) => (
-                        <div key={tm.id} className="p-3.5 bg-slate-50/50 dark:bg-slate-950/50 space-y-1.5">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
-                              {tm.from_name || tm.from_email}
-                            </span>
-                            <span className="text-[11px] tabular-nums text-slate-500 shrink-0">
-                              {formatFullMailDate(tm.date_sent)}
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap line-clamp-4">
-                            {tm.text_body || tm.snippet}
-                          </p>
+                    {threadMessages.map((tm) => (
+                      <div
+                        key={tm.id}
+                        className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-2 bg-slate-50/50 dark:bg-slate-950/50"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            {tm.from_name || tm.from_email}
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                            {formatFullMailDate(tm.date_sent)}
+                          </span>
                         </div>
-                      ))}
-                    </div>
+                        <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
+                          {tm.text_body || tm.snippet}
+                        </p>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
@@ -1416,7 +2165,71 @@ export const MailWorkspace: React.FC = () => {
         </main>
       </div>
 
-      {/* Compose / Reply / Forward Modal */}
+      {/* Keyboard Shortcuts Reference Popover */}
+      {showShortcuts && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/45 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Keyboard shortcuts"
+        >
+          <div className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+            <div className="px-4 py-3 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                <Keyboard className="w-4 h-4 text-[#0070F2]" />
+                <span>Mail Keyboard Shortcuts</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowShortcuts(false)}
+                className="p-1 rounded text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Close shortcuts"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+              {[
+                ['/', 'Focus search'],
+                ['c', 'Compose new email'],
+                ['j / k', 'Next / previous thread'],
+                ['r', 'Reply to open thread'],
+                ['e', 'Archive open thread'],
+                ['s', 'Star / unstar thread'],
+                ['f', 'Flag / unflag thread'],
+                ['x', 'Toggle bulk selection'],
+                ['Esc', 'Clear search / selection'],
+                ['?', 'Toggle this reference'],
+              ].map(([key, desc]) => (
+                <div key={key} className="flex items-center justify-between gap-2">
+                  <span className="text-slate-600 dark:text-slate-300">{desc}</span>
+                  <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                    {key}
+                  </kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mail Settings & E-Signature Drawer */}
+      <MailSettingsDrawer
+        isOpen={settingsOpen}
+        initialTab={settingsInitialTab}
+        accounts={accounts}
+        activeAccountId={activeAccount?.id || ''}
+        onClose={() => setSettingsOpen(false)}
+        onAccountsUpdated={(updatedAccounts, preferredId) => {
+          setAccounts(updatedAccounts);
+          if (preferredId !== undefined) {
+            setActiveAccountId(preferredId);
+          }
+        }}
+        onNotify={(notice) => setStatusNotice(notice)}
+      />
+
+      {/* Compose / Reply / Forward / Draft Modal */}
       <ComposeMailModal
         isOpen={composeOpen}
         mode={composeMode}
@@ -1424,269 +2237,25 @@ export const MailWorkspace: React.FC = () => {
         activeAccountId={activeAccount?.id}
         sourceMessage={composeSource}
         onClose={() => setComposeOpen(false)}
-        onSent={() => {
+        onSent={(_msg, meta) => {
           setComposeOpen(false);
-          setStatusNotice({ type: 'success', text: 'Email sent and synced to Sent folder.' });
+          setStatusNotice({
+            type: 'success',
+            text: meta?.scheduled
+              ? 'Email queued in Scheduled folder for automatic delivery.'
+              : 'Email sent via cPanel SMTP and saved to Sent.',
+          });
           void loadMessages({ keepSelection: true });
         }}
         onDraftSaved={() => {
-          setStatusNotice({ type: 'success', text: 'Draft saved.' });
           void loadMessages({ keepSelection: true });
         }}
+        onOpenSignatureSettings={(accId) => {
+          if (accId) setActiveAccountId(accId);
+          setComposeOpen(false);
+          openSettings('signature');
+        }}
       />
-
-      {/* cPanel Mailbox Settings Modal */}
-      {settingsOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-[1px] flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="cPanel Mailbox Settings"
-        >
-          <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
-            <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {accountForm.id ? 'cPanel Mailbox Settings' : 'Connect cPanel Mailbox'}
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Passwords are encrypted server-side with AES-256-GCM and never returned to the browser.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
-                aria-label="Close settings"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveAccount} className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Email Address
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={accountForm.email_address}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setAccountForm((prev) => ({
-                        ...prev,
-                        email_address: val,
-                        username: prev.username === prev.email_address ? val : prev.username,
-                      }));
-                    }}
-                    placeholder="info@mkadvocates.ug"
-                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Display Name
-                  </label>
-                  <input
-                    type="text"
-                    value={accountForm.display_name}
-                    onChange={(e) => setAccountForm((prev) => ({ ...prev, display_name: e.target.value }))}
-                    placeholder="MK Advocates Chambers"
-                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    cPanel Username
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={accountForm.username}
-                    onChange={(e) => setAccountForm((prev) => ({ ...prev, username: e.target.value }))}
-                    placeholder="info@mkadvocates.ug"
-                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Mailbox Password {accountForm.id ? '(leave blank to keep)' : ''}
-                  </label>
-                  <input
-                    type="password"
-                    required={!accountForm.id}
-                    value={accountForm.password}
-                    onChange={(e) => setAccountForm((prev) => ({ ...prev, password: e.target.value }))}
-                    placeholder={accountForm.id ? '••••••••••••' : 'Enter cPanel email password'}
-                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-3">
-                <div className="sm:col-span-6">
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    IMAP Server (Incoming)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={accountForm.imap_host}
-                    onChange={(e) => setAccountForm((prev) => ({ ...prev, imap_host: e.target.value }))}
-                    placeholder="mail.mkadvocates.ug"
-                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
-                  />
-                </div>
-                <div className="sm:col-span-3">
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    IMAP Port
-                  </label>
-                  <input
-                    type="number"
-                    value={accountForm.imap_port}
-                    onChange={(e) =>
-                      setAccountForm((prev) => ({ ...prev, imap_port: Number(e.target.value) || 993 }))
-                    }
-                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
-                  />
-                </div>
-                <div className="sm:col-span-3 flex items-end pb-2">
-                  <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={accountForm.imap_secure}
-                      onChange={(e) => setAccountForm((prev) => ({ ...prev, imap_secure: e.target.checked }))}
-                      className="rounded border-slate-300 text-[#0070F2]"
-                    />
-                    <span>SSL/TLS</span>
-                  </label>
-                </div>
-
-                <div className="sm:col-span-6">
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    SMTP Server (Outgoing)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={accountForm.smtp_host}
-                    onChange={(e) => setAccountForm((prev) => ({ ...prev, smtp_host: e.target.value }))}
-                    placeholder="mail.mkadvocates.ug"
-                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
-                  />
-                </div>
-                <div className="sm:col-span-3">
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    SMTP Port
-                  </label>
-                  <input
-                    type="number"
-                    value={accountForm.smtp_port}
-                    onChange={(e) =>
-                      setAccountForm((prev) => ({ ...prev, smtp_port: Number(e.target.value) || 465 }))
-                    }
-                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
-                  />
-                </div>
-                <div className="sm:col-span-3 flex items-end pb-2">
-                  <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={accountForm.smtp_secure}
-                      onChange={(e) => setAccountForm((prev) => ({ ...prev, smtp_secure: e.target.checked }))}
-                      className="rounded border-slate-300 text-[#0070F2]"
-                    />
-                    <span>SSL (465)</span>
-                  </label>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Initial Sync Window (Days)
-                  </label>
-                  <input
-                    type="number"
-                    min={7}
-                    max={365}
-                    value={accountForm.sync_window_days}
-                    onChange={(e) =>
-                      setAccountForm((prev) => ({ ...prev, sync_window_days: Number(e.target.value) || 90 }))
-                    }
-                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
-                  />
-                </div>
-              </div>
-
-              {testResult && (
-                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
-                  <div className="flex items-center gap-2">
-                    {testResult.imap.ok ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    ) : (
-                      <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
-                    )}
-                    <span className="font-medium text-slate-800 dark:text-slate-200">
-                      IMAP: {testResult.imap.ok ? 'Connected' : testResult.imap.error || 'Failed'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {testResult.smtp.ok ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    ) : (
-                      <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
-                    )}
-                    <span className="font-medium text-slate-800 dark:text-slate-200">
-                      SMTP: {testResult.smtp.ok ? 'Verified' : testResult.smtp.error || 'Failed'}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="submit"
-                    disabled={savingAccount}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-60 text-white font-semibold transition-colors cursor-pointer"
-                  >
-                    {savingAccount && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    <span>Save Mailbox</span>
-                  </button>
-                  {accountForm.id && (
-                    <button
-                      type="button"
-                      onClick={handleTestAccount}
-                      disabled={testingAccount}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
-                    >
-                      {testingAccount && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                      <span>Test IMAP &amp; SMTP</span>
-                    </button>
-                  )}
-                </div>
-                {accountForm.id && (
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteAccount(accountForm.id!)}
-                    className="text-rose-600 dark:text-rose-400 hover:underline font-medium cursor-pointer"
-                  >
-                    Disconnect Mailbox
-                  </button>
-                )}
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
-
-export default MailWorkspace;
