@@ -6,6 +6,8 @@
 import {
   derivePeriodFromInstructionDate,
   extractRecordPrnStatus,
+  normalizePrnPaymentStatus,
+  PrnPaymentStatus,
 } from './mortgagePeriod';
 
 export type MortgageDuplicateMatchType = 'borrower_property_prn';
@@ -151,6 +153,22 @@ export const extractNormalizedPrnTokens = (rawPrn: any): string[] => {
     }
   }
   return tokens;
+};
+
+/**
+ * Resolves effective PRN_Status / prn_status for a record:
+ * - Whenever PRN is blank or a placeholder ("-", "n/a", "na", "nil", "none", "null", "paid", "unpaid", etc.),
+ *   always returns "Unverified".
+ * - When a valid non-empty PRN is present, preserves explicit "Verified" / "Unverified" (or "" if unset).
+ */
+export const resolveEffectivePrnStatus = (
+  rawPrn: any,
+  rawStatus?: any
+): PrnPaymentStatus => {
+  if (extractNormalizedPrnTokens(rawPrn).length === 0) {
+    return 'Unverified';
+  }
+  return normalizePrnPaymentStatus(rawStatus);
 };
 
 interface IndexedDuplicateEntry {
@@ -437,9 +455,13 @@ export function mergeMissingMortgageFields(
     markFilled('prn', 'PRN');
   }
 
-  // 2. PRN Status (only if existing prn_status / PRN_Status / payment_status_prn is blank)
+  // 2. PRN Status (only if existing prn_status / PRN_Status / payment_status_prn is blank;
+  //    never allow "Verified" when merged PRN is blank/placeholder)
   const existingPrnStatus = extractRecordPrnStatus(existing);
-  const incomingPrnStatus = extractRecordPrnStatus(incoming);
+  const incomingPrnStatus = resolveEffectivePrnStatus(
+    merged.prn,
+    extractRecordPrnStatus(incoming)
+  );
   if (!existingPrnStatus && incomingPrnStatus) {
     merged.prn_status = incomingPrnStatus;
     merged.PRN_Status = incomingPrnStatus;

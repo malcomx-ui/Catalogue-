@@ -5863,23 +5863,65 @@ function formatExactServerFtbPrn(raw: any): string {
   return cleaned;
 }
 
+const SERVER_IGNORED_PRN_TOKENS = new Set([
+  '',
+  '-',
+  '--',
+  '---',
+  '–',
+  '—',
+  'n/a',
+  'na',
+  'n.a',
+  'n.a.',
+  'not applicable',
+  'none',
+  'nil',
+  'null',
+  'undefined',
+  'paid',
+  'unpaid',
+  'not paid',
+  'partially paid',
+  'part paid',
+  'partially_paid',
+  'pending payment',
+  'fully paid',
+]);
+
+function isServerPlaceholderPrn(raw: any): boolean {
+  if (raw === null || raw === undefined) return true;
+  const cleaned = String(raw)
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!cleaned) return true;
+  const compactSlash = cleaned.replace(/\s*\/\s*/g, '/');
+  if (SERVER_IGNORED_PRN_TOKENS.has(cleaned) || SERVER_IGNORED_PRN_TOKENS.has(compactSlash)) {
+    return true;
+  }
+  return /^[-–—_./\\,\s]+$/.test(cleaned);
+}
+
 function splitServerFtbPrns(raw: any): string[] {
   if (raw === null || raw === undefined) return [];
   if (typeof raw === 'number') {
     const single = formatExactServerFtbPrn(raw);
-    return single ? [single] : [];
+    return single && !isServerPlaceholderPrn(single) ? [single] : [];
   }
   const str = String(raw).replace(/\u00a0/g, ' ').trim();
-  if (!str) return [];
-  if (!str.includes('/')) {
-    const single = formatExactServerFtbPrn(str);
-    return single ? [single] : [];
+  if (!str || isServerPlaceholderPrn(str)) return [];
+  const sanitized = str.replace(/(^|[/,;\n\s])n\s*\/\s*a(?=$|[/,;\n\s])/gi, '$1');
+  if (!sanitized.includes('/')) {
+    const single = formatExactServerFtbPrn(sanitized);
+    return single && !isServerPlaceholderPrn(single) ? [single] : [];
   }
   const seen = new Set<string>();
   const parts: string[] = [];
-  for (const segment of str.split('/')) {
+  for (const segment of sanitized.split('/')) {
     const formatted = formatExactServerFtbPrn(segment);
-    if (formatted && !seen.has(formatted)) {
+    if (formatted && !isServerPlaceholderPrn(formatted) && !seen.has(formatted)) {
       seen.add(formatted);
       parts.push(formatted);
     }
@@ -6131,6 +6173,16 @@ function normalizeServerPrnPaymentStatus(raw?: any): '' | 'Verified' | 'Unverifi
     return 'Verified';
   }
   return '';
+}
+
+function resolveServerEffectivePrnStatus(
+  rawPrn: any,
+  rawStatus?: any
+): '' | 'Verified' | 'Unverified' {
+  if (isServerPlaceholderPrn(rawPrn) || splitServerFtbPrns(rawPrn).length === 0) {
+    return 'Unverified';
+  }
+  return normalizeServerPrnPaymentStatus(rawStatus);
 }
 
 function normalizeServerBankBranchLabel(raw: any): string {
@@ -6439,7 +6491,8 @@ function normalizeServerFtbRecord(raw: any): Record<string, any> {
     ).trim(),
     loan_amount: toServerFtbNum(raw?.loan_amount ?? meta.loan_amount),
     status: normalizeServerFtbStatus(raw?.status ?? meta.status, Boolean(dateOfReturn)),
-    prn_status: normalizeServerPrnPaymentStatus(
+    prn_status: resolveServerEffectivePrnStatus(
+      prn,
       raw?.prn_status ||
         raw?.PRN_Status ||
         raw?.payment_status_prn ||
@@ -6532,17 +6585,30 @@ async function pbWriteFtbWithFieldPruning(
   const tryWithToken = async (token: string) => {
     const attemptBody: Record<string, any> = { ...body };
     let res: { ok: boolean; status: number; data: any } = { ok: false, status: 0, data: null };
+    let triedRelaxPrn = false;
     for (let attempt = 0; attempt < 6; attempt += 1) {
       res = await pbRequest(apiPath, { method, token, body: attemptBody });
       if (res.ok) return res;
       const fieldErrors = res.data?.data;
       if (res.status === 400 && fieldErrors && typeof fieldErrors === 'object') {
         const badKeys = Object.keys(fieldErrors);
+        if (
+          fieldErrors.prn &&
+          String(fieldErrors.prn?.code || '').toLowerCase() === 'validation_required'
+        ) {
+          if (suToken && !triedRelaxPrn) {
+            triedRelaxPrn = true;
+            const bootRes = await bootstrapFtbMortgagesCollection(suToken);
+            if (bootRes.ok) continue;
+          }
+          break;
+        }
         if (badKeys.some((k) => FTB_CORE_REQUIRED_FIELDS.has(k))) {
           break;
         }
         let pruned = false;
         for (const k of badKeys) {
+          if (k === 'prn') continue;
           if (k in attemptBody) {
             delete attemptBody[k];
             pruned = true;
@@ -7620,19 +7686,20 @@ function splitServerOpbPrns(raw: any): string[] {
   if (raw === null || raw === undefined) return [];
   if (typeof raw === 'number') {
     const single = formatExactServerOpbPrn(raw);
-    return single ? [single] : [];
+    return single && !isServerPlaceholderPrn(single) ? [single] : [];
   }
   const str = String(raw).replace(/\u00a0/g, ' ').trim();
-  if (!str) return [];
-  if (!str.includes('/')) {
-    const single = formatExactServerOpbPrn(str);
-    return single ? [single] : [];
+  if (!str || isServerPlaceholderPrn(str)) return [];
+  const sanitized = str.replace(/(^|[/,;\n\s])n\s*\/\s*a(?=$|[/,;\n\s])/gi, '$1');
+  if (!sanitized.includes('/')) {
+    const single = formatExactServerOpbPrn(sanitized);
+    return single && !isServerPlaceholderPrn(single) ? [single] : [];
   }
   const seen = new Set<string>();
   const parts: string[] = [];
-  for (const segment of str.split('/')) {
+  for (const segment of sanitized.split('/')) {
     const formatted = formatExactServerOpbPrn(segment);
-    if (formatted && !seen.has(formatted)) {
+    if (formatted && !isServerPlaceholderPrn(formatted) && !seen.has(formatted)) {
       seen.add(formatted);
       parts.push(formatted);
     }
@@ -7802,7 +7869,8 @@ function normalizeServerOpbRecord(raw: any): Record<string, any> {
     grand_total: grandTotal,
     amount_paid: amountPaid,
     status_of_payment: statusOfPayment,
-    prn_status: normalizeServerPrnPaymentStatus(
+    prn_status: resolveServerEffectivePrnStatus(
+      prn,
       raw?.prn_status ||
         raw?.PRN_Status ||
         raw?.payment_status_prn ||
@@ -7908,17 +7976,30 @@ async function pbWriteOpbWithFieldPruning(
   const tryWithToken = async (token: string) => {
     const attemptBody: Record<string, any> = { ...body };
     let res: { ok: boolean; status: number; data: any } = { ok: false, status: 0, data: null };
+    let triedRelaxPrn = false;
     for (let attempt = 0; attempt < 6; attempt += 1) {
       res = await pbRequest(apiPath, { method, token, body: attemptBody });
       if (res.ok) return res;
       const fieldErrors = res.data?.data;
       if (res.status === 400 && fieldErrors && typeof fieldErrors === 'object') {
         const badKeys = Object.keys(fieldErrors);
+        if (
+          fieldErrors.prn &&
+          String(fieldErrors.prn?.code || '').toLowerCase() === 'validation_required'
+        ) {
+          if (suToken && !triedRelaxPrn) {
+            triedRelaxPrn = true;
+            const bootRes = await bootstrapOpbMortgagesCollection(suToken);
+            if (bootRes.ok) continue;
+          }
+          break;
+        }
         if (badKeys.some((k) => OPB_CORE_REQUIRED_FIELDS.has(k))) {
           break;
         }
         let pruned = false;
         for (const k of badKeys) {
+          if (k === 'prn') continue;
           if (k in attemptBody) {
             delete attemptBody[k];
             pruned = true;

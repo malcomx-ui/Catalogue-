@@ -13,6 +13,7 @@ import {
   normalizeOpbPaymentStatus,
   normalizePrnPaymentStatus,
   normalizeOpbPrnString,
+  resolveEffectivePrnStatus,
   splitOpbPrns,
 } from '../../../services/opbMortgageService';
 import {
@@ -320,8 +321,9 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
     )
   );
   const [prnStatus, setPrnStatus] = useState<PrnPaymentStatus>(() =>
-    extractRecordPrnStatus(initialRecord)
+    resolveEffectivePrnStatus(initialRecord?.prn, extractRecordPrnStatus(initialRecord))
   );
+  const hasValidPrn = useMemo(() => Boolean(normalizeOpbPrnString(prn)), [prn]);
 
   // Section 4: Settlement Dates & Comments
   const [dateOfPayment, setDateOfPayment] = useState<string>(() =>
@@ -456,7 +458,7 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
       grand_total: effectiveGrandTotal,
       amount_paid: resolvedAmountPaid,
       status_of_payment: normalizedPaymentStatus,
-      prn_status: prnStatus,
+      prn_status: resolveEffectivePrnStatus(trimmedPrn, prnStatus),
       date_of_payment: dateOfPayment || '',
       date_of_return: dateOfReturn || '',
       comments: comments.trim(),
@@ -766,7 +768,11 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                     placeholder="e.g. 2260019482710"
                     value={prn}
                     onChange={(e) => {
-                      setPrn(e.target.value);
+                      const nextPrn = e.target.value;
+                      setPrn(nextPrn);
+                      if (!normalizeOpbPrnString(nextPrn)) {
+                        setPrnStatus('Unverified');
+                      }
                       if (fieldErrors.prn) {
                         setFieldErrors((prev) => ({ ...prev, prn: undefined }));
                       }
@@ -895,17 +901,24 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                   <select
                     name="prn_status"
                     aria-label="PRN Status"
-                    value={prnStatus}
-                    onChange={(e) => setPrnStatus(normalizePrnPaymentStatus(e.target.value))}
+                    value={hasValidPrn ? prnStatus : 'Unverified'}
+                    onChange={(e) =>
+                      setPrnStatus(resolveEffectivePrnStatus(prn, e.target.value))
+                    }
                     className="w-full text-left bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   >
-                    <option value="">-- Select / Unset --</option>
+                    {hasValidPrn && <option value="">-- Select / Unset --</option>}
                     {PRN_PAYMENT_STATUS_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
+                      <option key={opt} value={opt} disabled={!hasValidPrn && opt === 'Verified'}>
                         {opt}
                       </option>
                     ))}
                   </select>
+                  {!hasValidPrn && (
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
+                      Auto-set to Unverified when PRN is blank
+                    </p>
+                  )}
                 </div>
 
                 {/* 5. property_description */}

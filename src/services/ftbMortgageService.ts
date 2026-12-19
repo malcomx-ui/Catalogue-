@@ -49,9 +49,15 @@ import {
   formatMortgageDuplicateMessage,
   isPlaceholderPrn,
   mergeMissingMortgageFields,
+  resolveEffectivePrnStatus,
 } from '../utils/mortgageDuplicate';
 
-export { PRN_PAYMENT_STATUS_OPTIONS, normalizePrnPaymentStatus, extractRecordPrnStatus };
+export {
+  PRN_PAYMENT_STATUS_OPTIONS,
+  normalizePrnPaymentStatus,
+  extractRecordPrnStatus,
+  resolveEffectivePrnStatus,
+};
 export type { PrnPaymentStatus };
 
 async function ensureFtbViewAuthorized(effectiveUser: any): Promise<boolean> {
@@ -452,7 +458,8 @@ export function normalizeFtbRecord(raw: any): FtbMortgageRecord {
     ).trim(),
     loan_amount: toNum(raw?.loan_amount ?? meta.loan_amount),
     status: normalizeFtbStatus(raw?.status ?? meta.status, Boolean(dateOfReturn)),
-    prn_status: normalizePrnPaymentStatus(
+    prn_status: resolveEffectivePrnStatus(
+      prn,
       raw?.prn_status ||
         raw?.PRN_Status ||
         raw?.payment_status_prn ||
@@ -584,12 +591,25 @@ async function safeFtbPbMutation(
       const fieldErrors = err?.response?.data || err?.data?.data;
       if (err?.status === 400 && fieldErrors && typeof fieldErrors === 'object') {
         const badKeys = Object.keys(fieldErrors);
+        if (
+          fieldErrors.prn &&
+          String(fieldErrors.prn?.code || '').toLowerCase() === 'validation_required'
+        ) {
+          return {
+            data: null,
+            error: {
+              message:
+                'PocketBase collection ftb_mortgages currently requires a non-empty PRN. Uncheck "Nonempty" on the prn field in PocketBase Admin (https://pb.mkadvocates.ug/_/) to save records with a blank PRN.',
+            },
+          };
+        }
         const hasCoreValidationErr = badKeys.some((k) => FTB_CORE_REQUIRED_PB_FIELDS.has(k));
         if (hasCoreValidationErr) {
           break;
         }
         let pruned = false;
         for (const k of badKeys) {
+          if (k === 'prn') continue;
           if (k in attemptBody) {
             delete attemptBody[k];
             pruned = true;
@@ -999,7 +1019,7 @@ export const FtbMortgageService = {
       branch_name: rawBranchName || targetBranchMeta.name,
       firm_branch_station: rawBranchName || targetBranchMeta.name,
       status: normalizeFtbStatus(payload?.status, Boolean(payload?.date_of_return)),
-      prn_status: extractRecordPrnStatus(payload),
+      prn_status: resolveEffectivePrnStatus(validation.prn, extractRecordPrnStatus(payload)),
       month_sheet: derivedPeriod.month_sheet,
       record_year: derivedPeriod.record_year || new Date().getFullYear(),
       created_at: payload?.created_at || new Date().toISOString(),
@@ -1127,9 +1147,23 @@ export const FtbMortgageService = {
         readSavedFtbBankBranches()
       );
     }
-    if ('prn_status' in normalizedUpdates) {
-      normalizedUpdates.payment_status_prn = normalizedUpdates.prn_status;
-      normalizedUpdates.PRN_Status = normalizedUpdates.prn_status;
+    if ('prn' in normalizedUpdates) {
+      normalizedUpdates.prn = normalizeFtbPrnString(normalizedUpdates.prn);
+    }
+    const effectiveUpdatedPrn =
+      'prn' in normalizedUpdates
+        ? normalizedUpdates.prn
+        : normalizeFtbPrnString(cachedRecord?.prn ?? '');
+    if ('prn_status' in normalizedUpdates || 'prn' in normalizedUpdates) {
+      const resolvedStatus = resolveEffectivePrnStatus(
+        effectiveUpdatedPrn,
+        'prn_status' in normalizedUpdates
+          ? normalizedUpdates.prn_status
+          : extractRecordPrnStatus(cachedRecord)
+      );
+      normalizedUpdates.prn_status = resolvedStatus;
+      normalizedUpdates.payment_status_prn = resolvedStatus;
+      normalizedUpdates.PRN_Status = resolvedStatus;
     }
 
     const merged = normalizeFtbRecord({
@@ -1406,7 +1440,7 @@ export const FtbMortgageService = {
         branch_name: resolvedBranchName,
         firm_branch_station: String(raw.firm_branch_station || resolvedBranchName).trim(),
         status: normalizeFtbStatus(raw.status, Boolean(raw.date_of_return)),
-        prn_status: extractRecordPrnStatus(raw),
+        prn_status: resolveEffectivePrnStatus(resolvedPrn, extractRecordPrnStatus(raw)),
         month_sheet: derivedRowPeriod.month_sheet,
         record_year: derivedRowPeriod.record_year || new Date().getFullYear(),
       };

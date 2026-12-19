@@ -28,6 +28,7 @@ import {
   isPlaceholderPrn,
   mergeMissingMortgageFields,
   MortgageDuplicateMatch,
+  resolveEffectivePrnStatus,
 } from '../../../utils/mortgageDuplicate';
 import { DEFAULT_FIRM_BRANCHES } from '../banks/bankConfigs';
 import {
@@ -588,7 +589,7 @@ function extractFtbRecordsFromSheets(
         ],
         ['prn status', 'payment status prn', 'prn payment status']
       );
-      const prnStatus = normalizePrnPaymentStatus(rawPrnStatus);
+      const prnStatus = resolveEffectivePrnStatus(prn, rawPrnStatus);
 
       const rawYear = getVal(['Record Year', 'record_year', 'Year'], []);
       const rawMonth = getVal(['Month Sheet', 'month_sheet', 'Month'], []);

@@ -50,9 +50,15 @@ import {
   isPaymentStatusValue,
   isPlaceholderPrn,
   mergeMissingMortgageFields,
+  resolveEffectivePrnStatus,
 } from '../utils/mortgageDuplicate';
 
-export { PRN_PAYMENT_STATUS_OPTIONS, normalizePrnPaymentStatus, extractRecordPrnStatus };
+export {
+  PRN_PAYMENT_STATUS_OPTIONS,
+  normalizePrnPaymentStatus,
+  extractRecordPrnStatus,
+  resolveEffectivePrnStatus,
+};
 export type { PrnPaymentStatus };
 
 async function ensureOpbViewAuthorized(effectiveUser: any): Promise<boolean> {
@@ -505,7 +511,8 @@ export function normalizeOpbRecord(raw: any): OpbMortgageRecord {
     grand_total: grandTotal,
     amount_paid: amountPaid,
     status_of_payment: statusOfPayment,
-    prn_status: normalizePrnPaymentStatus(
+    prn_status: resolveEffectivePrnStatus(
+      prn,
       raw?.prn_status ||
         raw?.PRN_Status ||
         raw?.payment_status_prn ||
@@ -649,12 +656,25 @@ async function safeOpbPbMutation(
       const fieldErrors = err?.response?.data || err?.data?.data;
       if (err?.status === 400 && fieldErrors && typeof fieldErrors === 'object') {
         const badKeys = Object.keys(fieldErrors);
+        if (
+          fieldErrors.prn &&
+          String(fieldErrors.prn?.code || '').toLowerCase() === 'validation_required'
+        ) {
+          return {
+            data: null,
+            error: {
+              message:
+                'PocketBase collection opb_mortgages currently requires a non-empty PRN. Uncheck "Nonempty" on the prn field in PocketBase Admin (https://pb.mkadvocates.ug/_/) to save records with a blank PRN.',
+            },
+          };
+        }
         const hasCoreValidationErr = badKeys.some((k) => OPB_CORE_REQUIRED_PB_FIELDS.has(k));
         if (hasCoreValidationErr) {
           break;
         }
         let pruned = false;
         for (const k of badKeys) {
+          if (k === 'prn') continue;
           if (k in attemptBody) {
             delete attemptBody[k];
             pruned = true;
@@ -1087,7 +1107,7 @@ export const OpbMortgageService = {
         grandTotal,
         payload?.date_of_payment
       ),
-      prn_status: extractRecordPrnStatus(payload),
+      prn_status: resolveEffectivePrnStatus(validation.prn, extractRecordPrnStatus(payload)),
       branch_id: targetBranchMeta.id,
       branch_name: rawBranchName || targetBranchMeta.name,
       firm_branch_station: rawBranchName || targetBranchMeta.name,
@@ -1218,9 +1238,23 @@ export const OpbMortgageService = {
         readSavedOpbBankBranches()
       );
     }
-    if ('prn_status' in normalizedUpdates) {
-      normalizedUpdates.payment_status_prn = normalizedUpdates.prn_status;
-      normalizedUpdates.PRN_Status = normalizedUpdates.prn_status;
+    if ('prn' in normalizedUpdates) {
+      normalizedUpdates.prn = normalizeOpbPrnString(normalizedUpdates.prn);
+    }
+    const effectiveUpdatedPrn =
+      'prn' in normalizedUpdates
+        ? normalizedUpdates.prn
+        : normalizeOpbPrnString(cachedRecord?.prn ?? '');
+    if ('prn_status' in normalizedUpdates || 'prn' in normalizedUpdates) {
+      const resolvedStatus = resolveEffectivePrnStatus(
+        effectiveUpdatedPrn,
+        'prn_status' in normalizedUpdates
+          ? normalizedUpdates.prn_status
+          : extractRecordPrnStatus(cachedRecord)
+      );
+      normalizedUpdates.prn_status = resolvedStatus;
+      normalizedUpdates.payment_status_prn = resolvedStatus;
+      normalizedUpdates.PRN_Status = resolvedStatus;
     }
     if ('comments' in normalizedUpdates) {
       const nextComments = String(normalizedUpdates.comments ?? '').trim();
@@ -1533,7 +1567,7 @@ export const OpbMortgageService = {
           grandTotal,
           raw.date_of_payment
         ),
-        prn_status: extractRecordPrnStatus(raw),
+        prn_status: resolveEffectivePrnStatus(resolvedPrn, extractRecordPrnStatus(raw)),
         date_of_instruction: resolvedDateInstruction,
         date_of_receipt: String(raw.date_of_receipt ?? resolvedDateInstruction).trim(),
         branch_id: String(raw.branch_id || userBranchMeta.id).trim(),

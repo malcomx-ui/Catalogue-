@@ -20,8 +20,14 @@ import {
 import {
   validateFtbRequiredFields,
   normalizeFtbStatus,
+  normalizeFtbPrnString,
 } from '../../services/ftbMortgageService';
-import { normalizeOpbPaymentStatus } from '../../services/opbMortgageService';
+import {
+  normalizeOpbPaymentStatus,
+  normalizeOpbPrnString,
+} from '../../services/opbMortgageService';
+import { extractRecordPrnStatus } from '../../utils/mortgagePeriod';
+import { resolveEffectivePrnStatus } from '../../utils/mortgageDuplicate';
 import {
   getEffectiveUser,
   isUserAdmin,
@@ -181,9 +187,13 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
     parsedRecords.forEach((rec, idx) => {
       const rowNum = Number(rec?._sourceRowNumber || idx + 1);
       if (isFtbBank) {
+        const normalizedFtbPrn = normalizeFtbPrnString(
+          rec.prn ?? rec.PRN ?? rec.mortgage_no ?? rec.rim_no ?? ''
+        );
         const ftbRow = {
           ...rec,
-          prn: String(rec.prn ?? rec.PRN ?? rec.mortgage_no ?? rec.rim_no ?? '').trim(),
+          prn: normalizedFtbPrn,
+          prn_status: resolveEffectivePrnStatus(normalizedFtbPrn, extractRecordPrnStatus(rec)),
           borrower_name: String(rec.borrower_name ?? rec.client_name ?? '').trim(),
           date_of_instruction: rec.date_of_instruction || rec.date_of_receipt || '',
           status: normalizeFtbStatus(rec.status, Boolean(rec.date_of_return)),
@@ -192,7 +202,6 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
         if (check.errors.length > 0) {
           const missing: string[] = [];
           if (check.fieldErrors.borrower_name) missing.push('Borrower Name');
-          if (check.fieldErrors.prn) missing.push('PRN');
           invalid.push({ record: ftbRow, rowNum, missing });
         } else {
           valid.push(ftbRow);
@@ -202,8 +211,13 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
 
       if (isOpbBank) {
         const borrower = String(rec.borrower_name ?? rec.client_name ?? '').trim();
+        const normalizedOpbPrn = normalizeOpbPrnString(
+          rec.prn ?? rec.PRN ?? rec.mortgage_no ?? rec.rim_no ?? ''
+        );
         const opbRow = {
           ...rec,
+          prn: normalizedOpbPrn,
+          prn_status: resolveEffectivePrnStatus(normalizedOpbPrn, extractRecordPrnStatus(rec)),
           borrower_name: borrower,
           client_name: borrower,
           status_of_payment: normalizeOpbPaymentStatus(
@@ -215,7 +229,8 @@ export const ImportMortgagesModal: React.FC<ImportMortgagesModalProps> = ({
         };
         const hasAnyData = Boolean(
           borrower ||
-            String(rec.mortgage_no || rec.prn || rec.property_description || '').trim() ||
+            normalizedOpbPrn ||
+            String(rec.property_description || '').trim() ||
             Number(rec.loan_amount || 0) > 0
         );
         if (!hasAnyData) {
