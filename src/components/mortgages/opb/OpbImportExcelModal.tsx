@@ -16,6 +16,7 @@ import {
   OpbMortgageRecord,
   OPB_BANK_NAME,
   OPB_MORTGAGES_COLLECTION,
+  invalidateOpbMortgageCache,
   normalizeOpbTypeOfMortgage,
   normalizeOpbPaymentStatus,
   normalizePrnPaymentStatus,
@@ -668,29 +669,62 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [existingRecords, setExistingRecords] = useState<OpbMortgageRecord[]>([]);
-  const [loadingExistingRecords, setLoadingExistingRecords] = useState<boolean>(false);
+  const [loadingExistingRecords, setLoadingExistingRecords] = useState<boolean>(canImportMortgages);
+  const [liveRecordsReady, setLiveRecordsReady] = useState<boolean>(false);
   const loadedInitialFileRef = useRef<File | null>(null);
+  const liveFetchSeqRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const loadLiveExistingRecords = useCallback(async (): Promise<OpbMortgageRecord[]> => {
+    if (!canImportMortgages) {
+      if (isMountedRef.current) {
+        setExistingRecords([]);
+        setLoadingExistingRecords(false);
+        setLiveRecordsReady(true);
+      }
+      return [];
+    }
+    const seq = ++liveFetchSeqRef.current;
+    if (isMountedRef.current) {
+      setLoadingExistingRecords(true);
+      setLiveRecordsReady(false);
+      setExistingRecords([]);
+    }
+    invalidateOpbMortgageCache();
+    try {
+      const liveRows = await OpbMortgageService.fetchOpbMortgages(effectiveUser, {
+        forceRefresh: true,
+      });
+      const verifiedRows = Array.isArray(liveRows) ? liveRows : [];
+      if (isMountedRef.current && seq === liveFetchSeqRef.current) {
+        setExistingRecords(verifiedRows);
+        setLiveRecordsReady(true);
+        setLoadingExistingRecords(false);
+      }
+      return verifiedRows;
+    } catch (err) {
+      console.warn('[OpbImportExcelModal] Unable to load live OPB records from PocketBase:', err);
+      if (isMountedRef.current && seq === liveFetchSeqRef.current) {
+        setExistingRecords([]);
+        setLiveRecordsReady(true);
+        setLoadingExistingRecords(false);
+      }
+      return [];
+    }
+  }, [canImportMortgages, effectiveUser]);
 
   useEffect(() => {
     if (!canImportMortgages) return;
-    let cancelled = false;
-    setLoadingExistingRecords(true);
-    OpbMortgageService.fetchOpbMortgages(effectiveUser, { forceRefresh: true })
-      .then((rows) => {
-        if (!cancelled && Array.isArray(rows)) {
-          setExistingRecords(rows);
-        }
-      })
-      .catch((err) => {
-        console.warn('[OpbImportExcelModal] Unable to preload existing OPB records for duplicate check:', err);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingExistingRecords(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [canImportMortgages, effectiveUser]);
+    if (initialFile) return; // handleFileLoad awaits live PocketBase records directly for initialFile
+    void loadLiveExistingRecords();
+  }, [canImportMortgages, initialFile, loadLiveExistingRecords]);
 
   const assignedLawyerName = String(currentUser?.name || effectiveUser?.name || '').trim();
   const assignedLawyerId =
@@ -760,6 +794,17 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
       reason: string;
     }> = [];
     const actionable: any[] = [];
+
+    if (!liveRecordsReady || loadingExistingRecords) {
+      return {
+        newRecords: fresh,
+        updateRecords: updates,
+        invalidRecords: invalid,
+        duplicateRecords: duplicates,
+        actionableRecords: actionable,
+      };
+    }
+
     const dupIndex = createMortgageDuplicateIndex(existingRecords);
     const handledRegisterIds = new Set<string>();
 
@@ -837,7 +882,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
       duplicateRecords: duplicates,
       actionableRecords: actionable,
     };
-  }, [parsedRecords, existingRecords]);
+  }, [parsedRecords, existingRecords, liveRecordsReady, loadingExistingRecords]);
 
   const duplicateBreakdown = useMemo(() => {
     let inRegister = 0;
@@ -899,7 +944,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
       setFileName(file.name);
 
       try {
-        const buffer = await file.arrayBuffer();
+        const [buffer] = await Promise.all([file.arrayBuffer(), loadLiveExistingRecords()]);
         const isCsv = file.name.toLowerCase().endsWith('.csv');
         const workbook = XLSX.read(buffer, { type: 'array', cellDates: false, raw: isCsv });
         const extractedSheets: OpbSheetData[] = (workbook.SheetNames || []).map((name) => {
@@ -927,7 +972,7 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
         );
       }
     },
-    []
+    [loadLiveExistingRecords]
   );
 
   useEffect(() => {
@@ -976,8 +1021,8 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
       return;
     }
 
-    if (loadingExistingRecords) {
-      setErrorMsg('Still checking existing Opportunity Bank records for duplicates. Please wait a moment and try again.');
+    if (loadingExistingRecords || !liveRecordsReady) {
+      setErrorMsg('Still syncing live Opportunity Bank records from the database. Please wait a moment and try again.');
       return;
     }
 
@@ -1241,15 +1286,19 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <span className="font-bold text-slate-800 dark:text-slate-100 block tabular-nums">
-                      OPB Preview ({newRecords.length} new
-                      {updateRecords.length > 0
-                        ? `, ${updateRecords.length} fill missing fields`
-                        : ''}
-                      {duplicateRecords.length > 0
-                        ? `, ${duplicateRecords.length} unchanged/duplicate skipped`
-                        : ''}
-                      {invalidRecords.length > 0 ? `, ${invalidRecords.length} incomplete` : ''} of{' '}
-                      {parsedRecords.length} rows)
+                      {loadingExistingRecords || !liveRecordsReady
+                        ? `OPB Preview (${parsedRecords.length} rows — checking live ${OPB_MORTGAGES_COLLECTION} records...)`
+                        : `OPB Preview (${newRecords.length} new${
+                            updateRecords.length > 0
+                              ? `, ${updateRecords.length} fill missing fields`
+                              : ''
+                          }${
+                            duplicateRecords.length > 0
+                              ? `, ${duplicateRecords.length} unchanged/duplicate skipped`
+                              : ''
+                          }${
+                            invalidRecords.length > 0 ? `, ${invalidRecords.length} incomplete` : ''
+                          } of ${parsedRecords.length} rows)`}
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
                       Collection:{' '}
@@ -1368,7 +1417,16 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                   </div>
                 )}
 
-                {parsedRecords.length > 0 ? (
+                {(loadingExistingRecords || !liveRecordsReady) && parsedRecords.length > 0 && (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs flex items-center gap-2.5">
+                    <Loader2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-spin shrink-0" />
+                    <span>
+                      Checking live records in <strong className="font-mono">{OPB_MORTGAGES_COLLECTION}</strong> before classifying new, matching, and duplicate rows...
+                    </span>
+                  </div>
+                )}
+
+                {parsedRecords.length > 0 && liveRecordsReady && !loadingExistingRecords ? (
                   <div className="w-full max-w-full overflow-x-auto overscroll-x-contain border border-slate-200/80 dark:border-slate-800 rounded-2xl">
                     <table className="w-full min-w-max text-left text-[11px] border-collapse">
                       <thead className="bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200/80 dark:border-slate-800">
@@ -1526,11 +1584,11 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
                       </div>
                     )}
                   </div>
-                ) : (
+                ) : parsedRecords.length === 0 ? (
                   <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl text-amber-800 dark:text-amber-300 text-xs">
                     No Opportunity Bank mortgage rows were found in this sheet selection.
                   </div>
-                )}
+                ) : null}
               </div>
             )}
 
@@ -1546,14 +1604,19 @@ export const OpbImportExcelModal: React.FC<OpbImportExcelModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={importing || loadingExistingRecords || actionableRecords.length === 0}
+                disabled={
+                  importing ||
+                  loadingExistingRecords ||
+                  !liveRecordsReady ||
+                  actionableRecords.length === 0
+                }
                 className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold shadow-xs disabled:opacity-50 transition flex items-center gap-1.5"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>
                   {importing
                     ? 'Syncing OPB Records...'
-                    : loadingExistingRecords && sheets.length > 0
+                    : (loadingExistingRecords || !liveRecordsReady) && sheets.length > 0
                       ? 'Checking Existing Records...'
                       : actionableRecords.length > 0
                         ? newRecords.length > 0 && updateRecords.length > 0

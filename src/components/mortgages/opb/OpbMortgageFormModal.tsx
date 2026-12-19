@@ -746,12 +746,12 @@ export const OpbMortgageFormModal: React.FC<OpbMortgageFormModalProps> = ({
                   )}
                   <p
                     className={`text-[10px] mt-1 leading-snug ${
-                      !isGlobalAdmin
+                      !canChooseFirmBranch
                         ? 'text-amber-700 dark:text-amber-400'
                         : 'text-slate-500 dark:text-slate-400'
                     }`}
                   >
-                    {!isGlobalAdmin
+                    {!canChooseFirmBranch
                       ? `Locked to your MK office: ${assignedBranchLabel}`
                       : 'MK Advocates office processing instructions'}
                   </p>

@@ -6912,9 +6912,14 @@ app.get('/api/ftb-mortgages', async (req: Request, res: Response) => {
         if (syncRes.pbSynced && Array.isArray(syncRes.items)) {
           list = syncRes.items;
           pbSynced = true;
+        } else if (forceSync) {
+          list = [];
         }
       } catch (syncErr) {
         console.warn('[GET /api/ftb-mortgages] Sync notice:', syncErr);
+        if (forceSync) {
+          list = [];
+        }
       }
     } else if (!isFtbBgSyncInFlight && nowMs - lastPbFtbMortgagesSyncAt > 2000) {
       isFtbBgSyncInFlight = true;
@@ -8283,9 +8288,14 @@ app.get('/api/opb-mortgages', async (req: Request, res: Response) => {
         if (syncRes.pbSynced && Array.isArray(syncRes.items)) {
           list = syncRes.items;
           pbSynced = true;
+        } else if (forceSync) {
+          list = [];
         }
       } catch (syncErr) {
         console.warn('[GET /api/opb-mortgages] Sync notice:', syncErr);
+        if (forceSync) {
+          list = [];
+        }
       }
     } else if (!isOpbBgSyncInFlight && nowMs - lastPbOpbMortgagesSyncAt > 2000) {
       isOpbBgSyncInFlight = true;

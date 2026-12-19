@@ -755,7 +755,7 @@ export const OpbMortgageService = {
           const ct = res.headers.get('content-type') || '';
           if (res.ok && ct.includes('application/json')) {
             const json = await res.json();
-            if (Array.isArray(json?.data)) {
+            if (Array.isArray(json?.data) && json?.pbSynced !== false) {
               const results = buildAuthoritativeList(json.data);
               // Reconcile local cache strictly against server's PocketBase-synced records
               writeLocalOpbMortgages(results);
