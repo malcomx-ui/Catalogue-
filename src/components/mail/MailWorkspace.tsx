@@ -37,6 +37,7 @@ import {
   Square,
   CalendarClock,
   MessagesSquare,
+  Menu,
 } from 'lucide-react';
 import {
   MailService,
@@ -176,6 +177,9 @@ export const MailWorkspace: React.FC = () => {
   const [threadMessages, setThreadMessages] = useState<EmailMessage[]>([]);
   const [loadingDetail, setLoadingDetail] = useState<boolean>(false);
   const [viewPlainText, setViewPlainText] = useState<boolean>(false);
+
+  // Mobile (<768px) Folder Drawer state
+  const [mobileFoldersOpen, setMobileFoldersOpen] = useState<boolean>(false);
 
   // Bulk Triage State
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
@@ -375,12 +379,14 @@ export const MailWorkspace: React.FC = () => {
   }, [linkModalOpen, linkSearch]);
 
   const openSettings = (tab: MailSettingsTab = 'signature') => {
+    setMobileFoldersOpen(false);
     setSettingsInitialTab(tab);
     setSettingsOpen(true);
   };
 
   const openCompose = useCallback(
     (mode: ComposeMode, src?: EmailMessage | null) => {
+      setMobileFoldersOpen(false);
       if (!activeAccount) {
         setSettingsInitialTab('accounts');
         setSettingsOpen(true);
@@ -392,6 +398,14 @@ export const MailWorkspace: React.FC = () => {
     },
     [activeAccount]
   );
+
+  const handleSelectFolder = (nextFolder: MailFolder) => {
+    setFolder(nextFolder);
+    setPage(1);
+    setSelectedId(null);
+    setCheckedIds(new Set());
+    setMobileFoldersOpen(false);
+  };
 
   const handleToggleStar = useCallback(
     async (msg: EmailMessage, e?: React.MouseEvent) => {
@@ -472,6 +486,10 @@ export const MailWorkspace: React.FC = () => {
       }
 
       if (e.key === 'Escape') {
+        if (mobileFoldersOpen) {
+          setMobileFoldersOpen(false);
+          return;
+        }
         if (showShortcuts) {
           setShowShortcuts(false);
           return;
@@ -542,6 +560,7 @@ export const MailWorkspace: React.FC = () => {
   }, [
     composeOpen,
     settingsOpen,
+    mobileFoldersOpen,
     showShortcuts,
     showBulkSnooze,
     showBulkMove,
@@ -589,6 +608,7 @@ export const MailWorkspace: React.FC = () => {
     if (!activeAccount?.id) return;
     setBackfilling(true);
     setStatusNotice(null);
+    setMobileFoldersOpen(false);
     try {
       const res = await MailService.loadOlderHistory(activeAccount.id, 90);
       if (res.account) {
@@ -732,7 +752,11 @@ export const MailWorkspace: React.FC = () => {
         ...extra,
       });
       setCheckedIds(new Set());
-      if (selectedId && ids.includes(selectedId) && ['archive', 'delete', 'permanent_delete', 'move', 'snooze'].includes(action)) {
+      if (
+        selectedId &&
+        ids.includes(selectedId) &&
+        ['archive', 'delete', 'permanent_delete', 'move', 'snooze'].includes(action)
+      ) {
         setSelectedId(null);
       }
       await loadMessages({ keepSelection: true });
@@ -846,10 +870,244 @@ export const MailWorkspace: React.FC = () => {
 
   const allOnPageSelected = messages.length > 0 && checkedIds.size === messages.length;
 
+  const renderFolderRailContent = (isMobileDrawer: boolean) => (
+    <>
+      <div className="p-3">
+        <button
+          type="button"
+          onClick={() => openCompose('new')}
+          className={`w-full inline-flex items-center justify-center gap-2 px-4 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap cursor-pointer ${
+            isMobileDrawer ? 'min-h-[44px]' : 'py-2.5'
+          }`}
+        >
+          <Plus className="w-4 h-4" />
+          <span>Compose</span>
+        </button>
+      </div>
+
+      {/* Account switcher inside mobile folder drawer */}
+      {isMobileDrawer && accounts.length > 1 && (
+        <div className="px-3 pb-2">
+          <label className="block text-[11px] font-semibold text-slate-400 dark:text-slate-500 mb-1">
+            Active Mailbox
+          </label>
+          <select
+            value={activeAccount?.id || ''}
+            onChange={(e) => {
+              setActiveAccountId(e.target.value);
+              setSelectedId(null);
+              setCheckedIds(new Set());
+              setPage(1);
+            }}
+            className="w-full min-h-[44px] px-2.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+            aria-label="Switch active mailbox"
+          >
+            {accounts.map((acc) => (
+              <option key={acc.id} value={acc.id}>
+                {acc.email_address}
+                {acc.is_default_account ? ' (Default)' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <nav aria-label="Mail navigation" className="flex-1 overflow-y-auto px-2 pb-3 space-y-4">
+        {/* Mailboxes Section */}
+        <div className="space-y-0.5">
+          <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+            Mailboxes
+          </p>
+          {folderItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = folder === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelectFolder(item.id)}
+                className={`w-full flex items-center justify-between px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  isMobileDrawer ? 'min-h-[44px] py-2' : 'py-1.5'
+                } ${
+                  isActive
+                    ? 'bg-[#0070F2]/10 dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-blue-300 font-semibold'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon className="w-4 h-4 md:w-3.5 md:h-3.5 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.count !== undefined && (
+                  <span className="text-[11px] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Smart Views Section */}
+        <div className="space-y-0.5 pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
+          <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+            Smart Views
+          </p>
+          {smartViewItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = folder === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelectFolder(item.id)}
+                className={`w-full flex items-center justify-between px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  isMobileDrawer ? 'min-h-[44px] py-2' : 'py-1.5'
+                } ${
+                  isActive
+                    ? 'bg-[#0070F2]/10 dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-blue-300 font-semibold'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon className="w-4 h-4 md:w-3.5 md:h-3.5 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.count !== undefined && (
+                  <span className="text-[11px] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Rail Footer */}
+      <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2 text-[11px] text-slate-500 dark:text-slate-400">
+        {activeAccount ? (
+          <>
+            <p className="truncate tabular-nums">
+              Synced since {formatWindowDate(activeAccount.oldest_synced_date)}
+            </p>
+            {isMobileDrawer && (
+              <button
+                type="button"
+                onClick={handleLoadOlderHistory}
+                disabled={backfilling}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50 cursor-pointer"
+              >
+                {backfilling ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0070F2]" /> : <History className="w-3.5 h-3.5" />}
+                <span>{backfilling ? 'Loading Older...' : 'Load Older History'}</span>
+              </button>
+            )}
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => openSettings('signature')}
+                className={`text-[#0070F2] dark:text-blue-400 hover:underline font-medium cursor-pointer ${
+                  isMobileDrawer ? 'min-h-[40px] inline-flex items-center' : ''
+                }`}
+              >
+                Edit E-Signature
+              </button>
+              {!isMobileDrawer && (
+                <button
+                  type="button"
+                  onClick={() => setShowShortcuts((v) => !v)}
+                  className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                  title="Keyboard shortcuts (?)"
+                  aria-label="Keyboard shortcuts"
+                >
+                  <Keyboard className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {isMobileDrawer && (
+                <button
+                  type="button"
+                  onClick={() => openSettings('accounts')}
+                  className="min-h-[40px] inline-flex items-center text-slate-600 dark:text-slate-300 font-medium cursor-pointer"
+                >
+                  Mailbox Settings
+                </button>
+              )}
+            </div>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => openSettings('accounts')}
+            className="text-[#0070F2] dark:text-blue-400 hover:underline font-medium cursor-pointer"
+          >
+            Connect cPanel Mailbox
+          </button>
+        )}
+      </div>
+    </>
+  );
+
   return (
-    <div className="flex flex-col h-[calc(100vh-7.5rem)] min-h-[620px] bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-      {/* Top Workspace Strip */}
-      <div className="px-4 py-2.5 bg-slate-50/90 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+    <div className="flex flex-col w-full max-w-full h-[calc(100dvh-8.5rem)] md:h-[calc(100vh-7.5rem)] min-h-[520px] md:min-h-[620px] bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+      {/* Compact Mobile Top Header (shown on <768px only when on Thread List; Reading Pane has its own sticky Back header) */}
+      <div
+        className={`md:hidden px-2.5 py-1.5 bg-slate-50/95 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 items-center justify-between gap-1.5 shrink-0 ${
+          selectedId ? 'hidden' : 'flex'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileFoldersOpen(true)}
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+            aria-label="Open mail folders"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+              {FOLDER_LABELS[folder]}
+            </h1>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {activeAccount ? activeAccount.email_address : 'Connect cPanel mailbox'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleSyncNow}
+            disabled={syncing || !activeAccount}
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+            aria-label="Sync mailbox now"
+            title="Sync Now"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin text-[#0070F2]' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() => openSettings('signature')}
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+            aria-label="Mail settings and e-signature"
+            title="Mail Settings & E-Signature"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => openCompose('new')}
+            className="min-h-[44px] px-3 inline-flex items-center justify-center gap-1 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            aria-label="Compose new email"
+          >
+            <Plus className="w-4 h-4" />
+            <span>New</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Desktop Top Workspace Strip (md and above) */}
+      <div className="hidden md:flex px-4 py-2.5 bg-slate-50/90 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <Mail className="w-4 h-4 text-[#0070F2] shrink-0" />
           <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
@@ -924,7 +1182,7 @@ export const MailWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => openSettings('signature')}
-            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <PenLine className="w-3.5 h-3.5 text-[#0070F2]" />
             <span>E-Signature</span>
@@ -932,7 +1190,7 @@ export const MailWorkspace: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => openSettings(activeAccount ? 'accounts' : 'accounts')}
+            onClick={() => openSettings('accounts')}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Settings className="w-3.5 h-3.5" />
@@ -944,7 +1202,7 @@ export const MailWorkspace: React.FC = () => {
       {/* Inline Feedback Notice */}
       {statusNotice && (
         <div
-          className={`px-4 py-2 border-b text-xs flex items-center justify-between gap-2 shrink-0 ${
+          className={`px-3.5 md:px-4 py-2 border-b text-xs flex items-center justify-between gap-2 shrink-0 ${
             statusNotice.type === 'error'
               ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300'
               : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
@@ -961,7 +1219,7 @@ export const MailWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setStatusNotice(null)}
-            className="p-0.5 hover:opacity-75 cursor-pointer shrink-0"
+            className="p-1 hover:opacity-75 cursor-pointer shrink-0"
             aria-label="Dismiss notification"
           >
             <X className="w-3.5 h-3.5" />
@@ -969,170 +1227,80 @@ export const MailWorkspace: React.FC = () => {
         </div>
       )}
 
-      {/* 3-Pane Lark Mail Workspace Body */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Pane 1: Lark Navigation Rail (Smart Views + Mailboxes) */}
-        <aside className="w-48 lg:w-56 border-r border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/60 flex flex-col shrink-0">
-          <div className="p-3">
-            <button
-              type="button"
-              onClick={() => openCompose('new')}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Compose</span>
-            </button>
-          </div>
-
-          <nav aria-label="Mail navigation" className="flex-1 overflow-y-auto px-2 pb-3 space-y-4">
-            {/* Mailboxes Section */}
-            <div className="space-y-0.5">
-              <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-                Mailboxes
-              </p>
-              {folderItems.map((item) => {
-                const Icon = item.icon;
-                const isActive = folder === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setFolder(item.id);
-                      setPage(1);
-                      setSelectedId(null);
-                      setCheckedIds(new Set());
-                    }}
-                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-[#0070F2]/10 dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-blue-300 font-semibold'
-                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Icon className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.count !== undefined && (
-                      <span className="text-[11px] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
-                        {item.count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Smart Views Section */}
-            <div className="space-y-0.5 pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
-              <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-                Smart Views
-              </p>
-              {smartViewItems.map((item) => {
-                const Icon = item.icon;
-                const isActive = folder === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setFolder(item.id);
-                      setPage(1);
-                      setSelectedId(null);
-                      setCheckedIds(new Set());
-                    }}
-                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-[#0070F2]/10 dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-blue-300 font-semibold'
-                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Icon className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.count !== undefined && (
-                      <span className="text-[11px] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
-                        {item.count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </nav>
-
-          {/* Rail Footer */}
-          <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-            {activeAccount ? (
-              <>
-                <p className="truncate tabular-nums">
-                  Synced since {formatWindowDate(activeAccount.oldest_synced_date)}
-                </p>
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => openSettings('signature')}
-                    className="text-[#0070F2] dark:text-blue-400 hover:underline font-medium cursor-pointer"
-                  >
-                    Edit E-Signature
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowShortcuts((v) => !v)}
-                    className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                    title="Keyboard shortcuts (?)"
-                    aria-label="Keyboard shortcuts"
-                  >
-                    <Keyboard className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </>
-            ) : (
+      {/* Mobile Folder Drawer Overlay (<768px) */}
+      {mobileFoldersOpen && (
+        <div
+          className="fixed inset-0 z-40 md:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mail folders and smart views"
+        >
+          <div
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
+            onClick={() => setMobileFoldersOpen(false)}
+          />
+          <aside className="relative z-10 w-[82vw] max-w-[300px] h-full bg-slate-50 dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Mail className="w-4 h-4 text-[#0070F2] shrink-0" />
+                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  Firm Mail
+                </span>
+              </div>
               <button
                 type="button"
-                onClick={() => openSettings('accounts')}
-                className="text-[#0070F2] dark:text-blue-400 hover:underline font-medium cursor-pointer"
+                onClick={() => setMobileFoldersOpen(false)}
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Close folders drawer"
               >
-                Connect cPanel Mailbox
+                <X className="w-5 h-5" />
               </button>
-            )}
-          </div>
+            </div>
+            {renderFolderRailContent(true)}
+          </aside>
+        </div>
+      )}
+
+      {/* 3-Pane Lark Mail Workspace Body (1 active pane on <768px, 3 panes on md+) */}
+      <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
+        {/* Pane 1: Desktop Folder Rail (md+) */}
+        <aside className="hidden md:flex w-48 lg:w-56 border-r border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/60 flex-col shrink-0">
+          {renderFolderRailContent(false)}
         </aside>
 
         {/* Pane 2: Searchable Thread List & Bulk Triage Bar */}
         <section
-          className={`w-full md:w-84 lg:w-[385px] border-r border-slate-200 dark:border-slate-800 flex flex-col shrink-0 bg-white dark:bg-slate-900 ${
+          className={`w-full md:w-80 lg:w-[385px] min-w-0 border-r-0 md:border-r border-slate-200 dark:border-slate-800 flex-col shrink-0 bg-white dark:bg-slate-900 ${
             selectedId ? 'hidden md:flex' : 'flex'
           }`}
         >
           {/* Search + Quick Operator Filters */}
           <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 space-y-2">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 md:w-3.5 md:h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 ref={searchInputRef}
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder={`Search ${FOLDER_LABELS[folder]}... (press /)`}
-                className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                placeholder={`Search ${FOLDER_LABELS[folder]}...`}
+                className="w-full min-h-[42px] md:min-h-0 pl-9 md:pl-8 pr-9 md:pr-7 py-2 md:py-1.5 text-sm md:text-xs rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
                 aria-label="Search emails"
               />
               {searchInput && (
                 <button
                   type="button"
                   onClick={() => setSearchInput('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 md:p-1 inline-flex items-center justify-center text-slate-400 hover:text-slate-600 cursor-pointer"
                   aria-label="Clear search"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4 md:w-3.5 md:h-3.5" />
                 </button>
               )}
             </div>
 
             {/* Quick Search Operator Buttons */}
-            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
               {[
                 { label: 'Unread', token: 'is:unread' },
                 { label: 'Flagged', token: 'is:flagged' },
@@ -1145,7 +1313,7 @@ export const MailWorkspace: React.FC = () => {
                     key={op.token}
                     type="button"
                     onClick={() => toggleSearchOperator(op.token)}
-                    className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`min-h-[34px] md:min-h-0 px-2.5 md:px-2 py-1 rounded-md text-xs md:text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
                         ? 'bg-[#0070F2] text-white'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -1160,12 +1328,12 @@ export const MailWorkspace: React.FC = () => {
 
           {/* Bulk Selection & Triage Strip */}
           {activeAccount && messages.length > 0 && (
-            <div className="px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/80 flex items-center justify-between gap-2 relative shrink-0">
+            <div className="px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/80 flex flex-wrap items-center justify-between gap-2 relative shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <button
                   type="button"
                   onClick={toggleSelectAll}
-                  className="text-slate-500 hover:text-[#0070F2] cursor-pointer shrink-0"
+                  className="min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 inline-flex items-center justify-center text-slate-500 hover:text-[#0070F2] cursor-pointer shrink-0"
                   aria-label={allOnPageSelected ? 'Deselect all messages' : 'Select all messages on page'}
                 >
                   {allOnPageSelected ? (
@@ -1174,7 +1342,7 @@ export const MailWorkspace: React.FC = () => {
                     <Square className="w-4 h-4" />
                   )}
                 </button>
-                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums truncate">
+                <span className="text-xs md:text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums truncate">
                   {checkedIds.size > 0
                     ? `${checkedIds.size} selected`
                     : `${FOLDER_LABELS[folder]} · ${totalItems}`}
@@ -1187,41 +1355,41 @@ export const MailWorkspace: React.FC = () => {
                     type="button"
                     disabled={bulkBusy}
                     onClick={() => void handleBulkAction('mark_read')}
-                    className="p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    className="min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                     title="Mark selected as read"
                     aria-label="Mark selected as read"
                   >
-                    <MailOpen className="w-3.5 h-3.5" />
+                    <MailOpen className="w-4 h-4 md:w-3.5 md:h-3.5" />
                   </button>
                   <button
                     type="button"
                     disabled={bulkBusy}
                     onClick={() => void handleBulkAction('mark_unread')}
-                    className="p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    className="min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                     title="Mark selected as unread"
                     aria-label="Mark selected as unread"
                   >
-                    <Mail className="w-3.5 h-3.5" />
+                    <Mail className="w-4 h-4 md:w-3.5 md:h-3.5" />
                   </button>
                   <button
                     type="button"
                     disabled={bulkBusy}
                     onClick={() => void handleBulkAction('flag')}
-                    className="p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    className="min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                     title="Flag selected"
                     aria-label="Flag selected"
                   >
-                    <Flag className="w-3.5 h-3.5" />
+                    <Flag className="w-4 h-4 md:w-3.5 md:h-3.5" />
                   </button>
                   <button
                     type="button"
                     disabled={bulkBusy}
                     onClick={() => void handleBulkAction('archive')}
-                    className="p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    className="min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                     title="Archive selected"
                     aria-label="Archive selected"
                   >
-                    <Archive className="w-3.5 h-3.5" />
+                    <Archive className="w-4 h-4 md:w-3.5 md:h-3.5" />
                   </button>
                   <button
                     type="button"
@@ -1230,13 +1398,15 @@ export const MailWorkspace: React.FC = () => {
                       setShowBulkSnooze((v) => !v);
                       setShowBulkMove(false);
                     }}
-                    className={`p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer ${
-                      showBulkSnooze ? 'text-[#0070F2] bg-blue-50 dark:bg-blue-950/40' : 'text-slate-600 dark:text-slate-300'
+                    className={`min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer ${
+                      showBulkSnooze
+                        ? 'text-[#0070F2] bg-blue-50 dark:bg-blue-950/40'
+                        : 'text-slate-600 dark:text-slate-300'
                     }`}
                     title="Snooze / Follow-up"
                     aria-label="Snooze selected"
                   >
-                    <Clock className="w-3.5 h-3.5" />
+                    <Clock className="w-4 h-4 md:w-3.5 md:h-3.5" />
                   </button>
                   <button
                     type="button"
@@ -1245,30 +1415,32 @@ export const MailWorkspace: React.FC = () => {
                       setShowBulkMove((v) => !v);
                       setShowBulkSnooze(false);
                     }}
-                    className={`p-1.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer ${
-                      showBulkMove ? 'text-[#0070F2] bg-blue-50 dark:bg-blue-950/40' : 'text-slate-600 dark:text-slate-300'
+                    className={`min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer ${
+                      showBulkMove
+                        ? 'text-[#0070F2] bg-blue-50 dark:bg-blue-950/40'
+                        : 'text-slate-600 dark:text-slate-300'
                     }`}
                     title="Move to folder"
                     aria-label="Move selected to folder"
                   >
-                    <FolderInput className="w-3.5 h-3.5" />
+                    <FolderInput className="w-4 h-4 md:w-3.5 md:h-3.5" />
                   </button>
                   <button
                     type="button"
                     disabled={bulkBusy}
                     onClick={() => void handleBulkAction('delete')}
-                    className="p-1.5 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-600 hover:text-rose-600 dark:text-slate-300 cursor-pointer"
+                    className="min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-600 hover:text-rose-600 dark:text-slate-300 cursor-pointer"
                     title="Delete selected"
                     aria-label="Delete selected"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-4 h-4 md:w-3.5 md:h-3.5" />
                   </button>
                 </div>
               )}
 
               {/* Bulk Snooze Popover */}
               {showBulkSnooze && checkedIds.size > 0 && (
-                <div className="absolute right-2 top-9 z-20 w-60 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-2 space-y-1">
+                <div className="absolute right-2 top-full mt-1 z-20 w-64 max-w-[calc(100vw-2rem)] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-2 space-y-1">
                   <p className="px-2 py-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                     Snooze {checkedIds.size} conversation{checkedIds.size === 1 ? '' : 's'}
                   </p>
@@ -1277,7 +1449,7 @@ export const MailWorkspace: React.FC = () => {
                       key={p.label}
                       type="button"
                       onClick={() => void handleBulkAction('snooze', { snoozed_until: p.iso })}
-                      className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 text-xs cursor-pointer"
+                      className="w-full min-h-[40px] md:min-h-0 flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 text-xs cursor-pointer"
                     >
                       <span className="font-medium text-slate-800 dark:text-slate-200">{p.label}</span>
                       <span className="text-[11px] tabular-nums text-slate-400">{p.subtitle}</span>
@@ -1286,7 +1458,7 @@ export const MailWorkspace: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void handleBulkAction('unsnooze')}
-                    className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-[#0070F2] dark:text-blue-400 border-t border-slate-100 dark:border-slate-800 mt-1 pt-2 cursor-pointer"
+                    className="w-full min-h-[40px] md:min-h-0 text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-[#0070F2] dark:text-blue-400 border-t border-slate-100 dark:border-slate-800 mt-1 pt-2 cursor-pointer"
                   >
                     Clear Snooze (Return to Inbox)
                   </button>
@@ -1295,7 +1467,7 @@ export const MailWorkspace: React.FC = () => {
 
               {/* Bulk Move Folder Popover */}
               {showBulkMove && checkedIds.size > 0 && (
-                <div className="absolute right-2 top-9 z-20 w-44 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 space-y-0.5">
+                <div className="absolute right-2 top-full mt-1 z-20 w-44 max-w-[calc(100vw-2rem)] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 space-y-0.5">
                   <p className="px-2 py-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                     Move to folder
                   </p>
@@ -1304,7 +1476,7 @@ export const MailWorkspace: React.FC = () => {
                       key={target}
                       type="button"
                       onClick={() => void handleBulkAction('move', { folder: target })}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+                      className="w-full min-h-[40px] md:min-h-0 text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
                     >
                       {FOLDER_LABELS[target]}
                     </button>
@@ -1335,7 +1507,7 @@ export const MailWorkspace: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => openSettings('accounts')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition-colors cursor-pointer"
+                  className="min-h-[44px] md:min-h-0 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition-colors cursor-pointer"
                 >
                   <Settings className="w-3.5 h-3.5" />
                   <span>Configure cPanel IMAP / SMTP</span>
@@ -1364,7 +1536,7 @@ export const MailWorkspace: React.FC = () => {
                     type="button"
                     onClick={handleSyncNow}
                     disabled={syncing}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    className="min-h-[44px] md:min-h-0 inline-flex items-center gap-1.5 px-3.5 py-2 md:py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
                     <span>Sync Now (90-Day Window)</span>
@@ -1407,7 +1579,7 @@ export const MailWorkspace: React.FC = () => {
                         }
                       }
                     }}
-                    className={`group px-3 py-2.5 cursor-pointer transition-colors select-none ${
+                    className={`group px-3 py-3 md:py-2.5 cursor-pointer transition-colors select-none ${
                       isSelected
                         ? 'bg-blue-50/90 dark:bg-blue-950/35'
                         : isChecked
@@ -1422,7 +1594,7 @@ export const MailWorkspace: React.FC = () => {
                         <button
                           type="button"
                           onClick={(e) => toggleRowCheck(msg.id, e)}
-                          className={`p-0.5 shrink-0 cursor-pointer transition-opacity ${
+                          className={`p-1 md:p-0.5 shrink-0 cursor-pointer transition-opacity ${
                             isChecked
                               ? 'text-[#0070F2] opacity-100'
                               : 'text-slate-300 dark:text-slate-600 hover:text-slate-600 dark:hover:text-slate-300'
@@ -1430,36 +1602,36 @@ export const MailWorkspace: React.FC = () => {
                           aria-label={isChecked ? 'Unselect message' : 'Select message'}
                         >
                           {isChecked ? (
-                            <CheckSquare className="w-3.5 h-3.5" />
+                            <CheckSquare className="w-4 h-4 md:w-3.5 md:h-3.5" />
                           ) : (
-                            <Square className="w-3.5 h-3.5" />
+                            <Square className="w-4 h-4 md:w-3.5 md:h-3.5" />
                           )}
                         </button>
 
                         <button
                           type="button"
                           onClick={(e) => void handleToggleStar(msg, e)}
-                          className={`p-0.5 shrink-0 cursor-pointer ${
+                          className={`p-1 md:p-0.5 shrink-0 cursor-pointer ${
                             msg.is_starred
                               ? 'text-amber-500'
                               : 'text-slate-300 dark:text-slate-600 hover:text-amber-400'
                           }`}
                           aria-label={msg.is_starred ? 'Unstar message' : 'Star message'}
                         >
-                          <Star className={`w-3.5 h-3.5 ${msg.is_starred ? 'fill-amber-400' : ''}`} />
+                          <Star className={`w-4 h-4 md:w-3.5 md:h-3.5 ${msg.is_starred ? 'fill-amber-400' : ''}`} />
                         </button>
 
                         <button
                           type="button"
                           onClick={(e) => void handleToggleFlag(msg, e)}
-                          className={`p-0.5 shrink-0 cursor-pointer ${
+                          className={`p-1 md:p-0.5 shrink-0 cursor-pointer ${
                             msg.is_flagged
                               ? 'text-rose-500'
                               : 'text-slate-300 dark:text-slate-600 hover:text-rose-400'
                           }`}
                           aria-label={msg.is_flagged ? 'Remove follow-up flag' : 'Flag for follow-up'}
                         >
-                          <Flag className={`w-3 h-3 ${msg.is_flagged ? 'fill-rose-500' : ''}`} />
+                          <Flag className={`w-3.5 h-3.5 md:w-3 md:h-3 ${msg.is_flagged ? 'fill-rose-500' : ''}`} />
                         </button>
 
                         <span
@@ -1494,7 +1666,7 @@ export const MailWorkspace: React.FC = () => {
                     </div>
 
                     <p
-                      className={`text-xs truncate mt-0.5 pl-10 ${
+                      className={`text-xs truncate mt-0.5 pl-11 md:pl-10 ${
                         !msg.is_read
                           ? 'font-semibold text-slate-900 dark:text-slate-100'
                           : 'text-slate-800 dark:text-slate-200'
@@ -1502,7 +1674,7 @@ export const MailWorkspace: React.FC = () => {
                     >
                       {msg.subject || '(No Subject)'}
                     </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 pl-10">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 pl-11 md:pl-10">
                       {msg.snippet || 'No preview available'}
                     </p>
 
@@ -1511,7 +1683,7 @@ export const MailWorkspace: React.FC = () => {
                       msg.linked_mortgage_label ||
                       msg.snoozed_until ||
                       msg.scheduled_send_at) && (
-                      <div className="mt-1 pl-10 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] truncate">
+                      <div className="mt-1 pl-11 md:pl-10 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] min-w-0">
                         {msg.scheduled_send_at && msg.folder === 'scheduled' && (
                           <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-medium tabular-nums">
                             <CalendarClock className="w-3 h-3 shrink-0" />
@@ -1525,13 +1697,13 @@ export const MailWorkspace: React.FC = () => {
                           </span>
                         )}
                         {msg.linked_case_label && (
-                          <span className="inline-flex items-center gap-1 text-[#0057D2] dark:text-blue-400 truncate">
+                          <span className="inline-flex items-center gap-1 text-[#0057D2] dark:text-blue-400 max-w-full truncate">
                             <Briefcase className="w-3 h-3 shrink-0" />
                             <span className="truncate">{msg.linked_case_label}</span>
                           </span>
                         )}
                         {msg.linked_mortgage_label && (
-                          <span className="inline-flex items-center gap-1 text-[#0057D2] dark:text-blue-400 truncate">
+                          <span className="inline-flex items-center gap-1 text-[#0057D2] dark:text-blue-400 max-w-full truncate">
                             <Landmark className="w-3 h-3 shrink-0" />
                             <span className="truncate">{msg.linked_mortgage_label}</span>
                           </span>
@@ -1558,19 +1730,19 @@ export const MailWorkspace: React.FC = () => {
                       type="button"
                       disabled={page <= 1}
                       onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                      className="min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 md:p-1 inline-flex items-center justify-center rounded hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
                       aria-label="Previous page"
                     >
-                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <ChevronLeft className="w-4 h-4 md:w-3.5 md:h-3.5" />
                     </button>
                     <button
                       type="button"
                       disabled={page >= totalPages}
                       onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                      className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                      className="min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 md:p-1 inline-flex items-center justify-center rounded hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
                       aria-label="Next page"
                     >
-                      <ChevronRight className="w-3.5 h-3.5" />
+                      <ChevronRight className="w-4 h-4 md:w-3.5 md:h-3.5" />
                     </button>
                   </>
                 )}
@@ -1581,7 +1753,7 @@ export const MailWorkspace: React.FC = () => {
 
         {/* Pane 3: Reading Pane */}
         <main
-          className={`flex-1 min-w-0 flex flex-col bg-white dark:bg-slate-900 overflow-hidden ${
+          className={`flex-1 min-w-0 flex-col bg-white dark:bg-slate-900 overflow-hidden ${
             selectedId ? 'flex' : 'hidden md:flex'
           }`}
         >
@@ -1599,32 +1771,53 @@ export const MailWorkspace: React.FC = () => {
               </p>
             </div>
           ) : loadingDetail ? (
-            <div className="flex-1 flex items-center justify-center gap-2 text-xs text-slate-500">
-              <Loader2 className="w-4 h-4 animate-spin text-[#0070F2]" />
-              <span>Loading conversation...</span>
+            <div className="flex-1 flex flex-col">
+              {/* Sticky mobile back bar even while loading */}
+              <div className="md:hidden sticky top-0 z-20 px-2.5 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(null)}
+                  className="min-h-[44px] px-2.5 inline-flex items-center gap-1 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>{FOLDER_LABELS[folder]}</span>
+                </button>
+              </div>
+              <div className="flex-1 flex items-center justify-center gap-2 text-xs text-slate-500">
+                <Loader2 className="w-4 h-4 animate-spin text-[#0070F2]" />
+                <span>Loading conversation...</span>
+              </div>
             </div>
           ) : !selectedMessage ? (
-            <div className="flex-1 flex items-center justify-center text-xs text-slate-500">
-              Message unavailable.
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 text-xs text-slate-500 p-4">
+              <span>Message unavailable.</span>
+              <button
+                type="button"
+                onClick={() => setSelectedId(null)}
+                className="md:hidden min-h-[44px] px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Back to {FOLDER_LABELS[folder]}
+              </button>
             </div>
           ) : (
             <>
-              {/* Reading Pane Action Toolbar */}
-              <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0 relative">
-                <div className="flex items-center gap-1.5 flex-wrap">
+              {/* Sticky Reading Pane Action Toolbar (Compact & Back-Enabled on Mobile) */}
+              <div className="sticky top-0 z-20 px-2.5 sm:px-4 py-1.5 sm:py-2.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 shrink-0 relative">
+                <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap">
                   <button
                     type="button"
                     onClick={() => setSelectedId(null)}
-                    className="md:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                    className="md:hidden min-h-[44px] px-2.5 inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                    aria-label={`Back to ${FOLDER_LABELS[folder]}`}
                   >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                    <span>Back</span>
+                    <ChevronLeft className="w-4 h-4" />
+                    <span>{FOLDER_LABELS[folder]}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => openCompose('reply', selectedMessage)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="min-h-[44px] md:min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Reply className="w-3.5 h-3.5" />
                     <span>Reply</span>
@@ -1632,7 +1825,7 @@ export const MailWorkspace: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => openCompose('reply_all', selectedMessage)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <ReplyAll className="w-3.5 h-3.5" />
                     <span>Reply All</span>
@@ -1640,14 +1833,14 @@ export const MailWorkspace: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => openCompose('forward', selectedMessage)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="min-h-[44px] md:min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Forward className="w-3.5 h-3.5" />
-                    <span>Forward</span>
+                    <span className="hidden xs:inline sm:inline">Forward</span>
                   </button>
                 </div>
 
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-0.5 sm:gap-1 flex-wrap">
                   <button
                     type="button"
                     onClick={() => {
@@ -1655,20 +1848,21 @@ export const MailWorkspace: React.FC = () => {
                       setShowDetailSnooze(false);
                       setShowDetailMove(false);
                     }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`min-h-[44px] md:min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       linkModalOpen || selectedMessage.linked_case_id || selectedMessage.linked_mortgage_id
                         ? 'border-[#0070F2] text-[#0070F2] dark:text-blue-400 bg-blue-50/70 dark:bg-blue-950/30'
                         : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
+                    aria-label="Link to Case or Mortgage"
                   >
                     <Link2 className="w-3.5 h-3.5" />
-                    <span>Link Matter</span>
+                    <span className="hidden lg:inline">Link Matter</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => void handleToggleFlag(selectedMessage)}
-                    className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    className="min-h-[44px] min-w-[40px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                     title={selectedMessage.is_flagged ? 'Remove follow-up flag (f)' : 'Flag for follow-up (f)'}
                     aria-label={selectedMessage.is_flagged ? 'Remove follow-up flag' : 'Flag for follow-up'}
                   >
@@ -1680,7 +1874,7 @@ export const MailWorkspace: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void handleToggleStar(selectedMessage)}
-                    className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    className="min-h-[44px] min-w-[40px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                     title={selectedMessage.is_starred ? 'Unstar (s)' : 'Star (s)'}
                     aria-label={selectedMessage.is_starred ? 'Unstar' : 'Star'}
                   >
@@ -1696,7 +1890,7 @@ export const MailWorkspace: React.FC = () => {
                       setShowDetailMove(false);
                       setLinkModalOpen(false);
                     }}
-                    className={`p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer ${
+                    className={`min-h-[44px] min-w-[40px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer ${
                       showDetailSnooze || selectedMessage.snoozed_until
                         ? 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30'
                         : 'text-slate-600 dark:text-slate-300'
@@ -1714,7 +1908,7 @@ export const MailWorkspace: React.FC = () => {
                       setShowDetailSnooze(false);
                       setLinkModalOpen(false);
                     }}
-                    className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    className="min-h-[44px] min-w-[40px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                     title="Move to folder"
                     aria-label="Move to folder"
                   >
@@ -1724,7 +1918,7 @@ export const MailWorkspace: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void handleToggleRead(selectedMessage)}
-                    className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                     title={selectedMessage.is_read ? 'Mark as unread' : 'Mark as read'}
                     aria-label={selectedMessage.is_read ? 'Mark as unread' : 'Mark as read'}
                   >
@@ -1735,7 +1929,7 @@ export const MailWorkspace: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void handleRestoreFromTrash(selectedMessage)}
-                      className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                      className="min-h-[44px] min-w-[40px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                       title="Restore to Inbox"
                       aria-label="Restore to Inbox"
                     >
@@ -1745,7 +1939,7 @@ export const MailWorkspace: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void handleArchiveToggle(selectedMessage)}
-                      className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                      className="min-h-[44px] min-w-[40px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                       title={selectedMessage.is_archived ? 'Move to Inbox' : 'Archive (e)'}
                       aria-label={selectedMessage.is_archived ? 'Move to Inbox' : 'Archive'}
                     >
@@ -1758,7 +1952,7 @@ export const MailWorkspace: React.FC = () => {
                     onClick={() =>
                       void handleTrashOrDelete(selectedMessage, selectedMessage.folder === 'trash')
                     }
-                    className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-600 hover:text-rose-600 dark:text-slate-300 cursor-pointer"
+                    className="min-h-[44px] min-w-[40px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-600 hover:text-rose-600 dark:text-slate-300 cursor-pointer"
                     title={selectedMessage.folder === 'trash' ? 'Delete permanently' : 'Move to Trash'}
                     aria-label={selectedMessage.folder === 'trash' ? 'Delete permanently' : 'Move to Trash'}
                   >
@@ -1768,7 +1962,7 @@ export const MailWorkspace: React.FC = () => {
 
                 {/* Single-message Snooze Popover */}
                 {showDetailSnooze && (
-                  <div className="absolute right-12 top-12 z-20 w-64 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-2.5 space-y-1">
+                  <div className="absolute right-3 top-full mt-1 z-30 w-64 max-w-[calc(100vw-2rem)] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-2.5 space-y-1">
                     <p className="px-2 py-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                       Snooze &amp; Follow-up Reminder
                     </p>
@@ -1777,7 +1971,7 @@ export const MailWorkspace: React.FC = () => {
                         key={p.label}
                         type="button"
                         onClick={() => void handleSnoozeSingle(selectedMessage, p.iso)}
-                        className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 text-xs cursor-pointer"
+                        className="w-full min-h-[40px] md:min-h-0 flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 text-xs cursor-pointer"
                       >
                         <span className="font-medium text-slate-800 dark:text-slate-200">{p.label}</span>
                         <span className="text-[11px] tabular-nums text-slate-400">{p.subtitle}</span>
@@ -1787,7 +1981,7 @@ export const MailWorkspace: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void handleSnoozeSingle(selectedMessage, '')}
-                        className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-[#0070F2] dark:text-blue-400 border-t border-slate-100 dark:border-slate-800 mt-1 pt-2 cursor-pointer"
+                        className="w-full min-h-[40px] md:min-h-0 text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-[#0070F2] dark:text-blue-400 border-t border-slate-100 dark:border-slate-800 mt-1 pt-2 cursor-pointer"
                       >
                         Clear Snooze
                       </button>
@@ -1797,7 +1991,7 @@ export const MailWorkspace: React.FC = () => {
 
                 {/* Single-message Move Folder Popover */}
                 {showDetailMove && (
-                  <div className="absolute right-8 top-12 z-20 w-44 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 space-y-0.5">
+                  <div className="absolute right-3 top-full mt-1 z-30 w-44 max-w-[calc(100vw-2rem)] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 space-y-0.5">
                     <p className="px-2 py-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                       Move to folder
                     </p>
@@ -1806,7 +2000,7 @@ export const MailWorkspace: React.FC = () => {
                         key={target}
                         type="button"
                         onClick={() => void handleMoveSingle(selectedMessage, target)}
-                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+                        className="w-full min-h-[40px] md:min-h-0 text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
                       >
                         {FOLDER_LABELS[target]}
                       </button>
@@ -1817,7 +2011,7 @@ export const MailWorkspace: React.FC = () => {
 
               {/* Scheduled Send Action Banner */}
               {(selectedMessage.folder === 'scheduled' || selectedMessage.schedule_status === 'scheduled') && (
-                <div className="px-5 py-2.5 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                <div className="px-4 sm:px-5 py-2.5 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
                   <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
                     <CalendarClock className="w-4 h-4 shrink-0" />
                     <span>
@@ -1827,12 +2021,12 @@ export const MailWorkspace: React.FC = () => {
                       </strong>
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <button
                       type="button"
                       disabled={scheduledActionBusy}
                       onClick={() => void handleSendScheduledNow(selectedMessage)}
-                      className="px-3 py-1 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 text-white font-medium cursor-pointer"
+                      className="min-h-[38px] md:min-h-0 px-3 py-1.5 md:py-1 rounded-md bg-[#0070F2] hover:bg-[#0057D2] disabled:opacity-50 text-white font-medium cursor-pointer"
                     >
                       Send Now
                     </button>
@@ -1840,7 +2034,7 @@ export const MailWorkspace: React.FC = () => {
                       type="button"
                       disabled={scheduledActionBusy}
                       onClick={() => void handleCancelScheduled(selectedMessage)}
-                      className="px-3 py-1 rounded-md border border-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 font-medium cursor-pointer"
+                      className="min-h-[38px] md:min-h-0 px-3 py-1.5 md:py-1 rounded-md border border-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 font-medium cursor-pointer"
                     >
                       Cancel &amp; Edit Draft
                     </button>
@@ -1850,7 +2044,7 @@ export const MailWorkspace: React.FC = () => {
 
               {/* Snoozed Reminder Banner */}
               {selectedMessage.snoozed_until && (
-                <div className="px-5 py-2 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs shrink-0">
+                <div className="px-4 sm:px-5 py-2 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
                   <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
                     <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                     <span>
@@ -1872,15 +2066,15 @@ export const MailWorkspace: React.FC = () => {
 
               {/* Link Matter Popover inside Reading Pane */}
               {linkModalOpen && (
-                <div className="px-5 py-3 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 space-y-2.5 shrink-0">
+                <div className="px-4 sm:px-5 py-3 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 space-y-2.5 shrink-0">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                      Link Conversation to Litigation Case or Mortgage File
+                      Link Conversation to Case or Mortgage File
                     </span>
                     <button
                       type="button"
                       onClick={() => setLinkModalOpen(false)}
-                      className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                      className="min-h-[36px] md:min-h-0 px-2 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
                     >
                       Done
                     </button>
@@ -1890,7 +2084,7 @@ export const MailWorkspace: React.FC = () => {
                     value={linkSearch}
                     onChange={(e) => setLinkSearch(e.target.value)}
                     placeholder="Search case number, client, borrower, PRN, or Centenary RIM..."
-                    className="w-full px-3 py-1.5 text-xs rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                    className="w-full min-h-[42px] md:min-h-0 px-3 py-1.5 text-sm md:text-xs rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
                   />
                   {loadingLinkTargets ? (
                     <div className="flex items-center gap-2 text-xs text-slate-500 py-1">
@@ -1898,7 +2092,7 @@ export const MailWorkspace: React.FC = () => {
                       <span>Searching firm matters...</span>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 max-h-44 overflow-y-auto">
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 max-h-52 overflow-y-auto">
                       <div>
                         <p className="text-[11px] font-semibold text-slate-500 mb-1">
                           Litigation Cases ({linkTargets.cases.length})
@@ -1915,7 +2109,7 @@ export const MailWorkspace: React.FC = () => {
                                   linked_case_label: c.label,
                                 })
                               }
-                              className={`w-full text-left px-2 py-1.5 rounded text-xs transition-colors cursor-pointer ${
+                              className={`w-full min-h-[44px] md:min-h-0 text-left px-2.5 py-2 md:py-1.5 rounded text-xs transition-colors cursor-pointer ${
                                 selectedMessage.linked_case_id === c.id
                                   ? 'bg-[#0070F2] text-white'
                                   : 'hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
@@ -1956,7 +2150,7 @@ export const MailWorkspace: React.FC = () => {
                                   linked_mortgage_label: m.label,
                                 })
                               }
-                              className={`w-full text-left px-2 py-1.5 rounded text-xs transition-colors cursor-pointer ${
+                              className={`w-full min-h-[44px] md:min-h-0 text-left px-2.5 py-2 md:py-1.5 rounded text-xs transition-colors cursor-pointer ${
                                 selectedMessage.linked_mortgage_id === m.id
                                   ? 'bg-[#0070F2] text-white'
                                   : 'hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
@@ -1985,26 +2179,26 @@ export const MailWorkspace: React.FC = () => {
               )}
 
               {/* Scrollable Email Content + Thread */}
-              <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+              <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-5 min-w-0">
                 {/* Subject & Linked Matter Summary */}
-                <div className="space-y-2">
+                <div className="space-y-2 min-w-0">
                   <div className="flex items-start justify-between gap-3">
-                    <h2 className="text-lg font-semibold text-slate-950 dark:text-white leading-snug">
+                    <h2 className="text-base sm:text-lg font-semibold text-slate-950 dark:text-white leading-snug break-words min-w-0">
                       {selectedMessage.subject || '(No Subject)'}
                     </h2>
                     {threadMessages.length > 0 && (
-                      <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0 mt-1">
+                      <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0 mt-0.5">
                         {threadMessages.length + 1} messages
                       </span>
                     )}
                   </div>
 
                   {(selectedMessage.linked_case_label || selectedMessage.linked_mortgage_label) && (
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600 dark:text-slate-300">
                       {selectedMessage.linked_case_label && (
-                        <span className="inline-flex items-center gap-1.5">
-                          <Briefcase className="w-3.5 h-3.5 text-[#0070F2]" />
-                          <span className="font-medium text-slate-800 dark:text-slate-100">
+                        <span className="inline-flex items-center gap-1.5 max-w-full">
+                          <Briefcase className="w-3.5 h-3.5 text-[#0070F2] shrink-0" />
+                          <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
                             Case: {selectedMessage.linked_case_label}
                           </span>
                           <button
@@ -2012,17 +2206,18 @@ export const MailWorkspace: React.FC = () => {
                             onClick={() =>
                               void handleSaveLink({ linked_case_id: '', linked_case_label: '' })
                             }
-                            className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                            className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
                             title="Unlink case"
+                            aria-label="Unlink case"
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
                         </span>
                       )}
                       {selectedMessage.linked_mortgage_label && (
-                        <span className="inline-flex items-center gap-1.5">
-                          <Landmark className="w-3.5 h-3.5 text-[#0070F2]" />
-                          <span className="font-medium text-slate-800 dark:text-slate-100">
+                        <span className="inline-flex items-center gap-1.5 max-w-full">
+                          <Landmark className="w-3.5 h-3.5 text-[#0070F2] shrink-0" />
+                          <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
                             Mortgage: {selectedMessage.linked_mortgage_label}
                           </span>
                           <button
@@ -2034,8 +2229,9 @@ export const MailWorkspace: React.FC = () => {
                                 linked_mortgage_label: '',
                               })
                             }
-                            className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                            className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
                             title="Unlink mortgage"
+                            aria-label="Unlink mortgage"
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
@@ -2046,14 +2242,14 @@ export const MailWorkspace: React.FC = () => {
                 </div>
 
                 {/* Message Sender Metadata Header */}
-                <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-start justify-between gap-3">
+                <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-start justify-between gap-2 sm:gap-3">
                   <div className="space-y-0.5 min-w-0">
-                    <div className="flex flex-wrap items-baseline gap-2">
-                      <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    <div className="flex flex-wrap items-baseline gap-1.5">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words">
                         {selectedMessage.from_name || selectedMessage.from_email}
                       </span>
                       {selectedMessage.from_email && (
-                        <span className="text-xs text-slate-500 dark:text-slate-400">
+                        <span className="text-xs text-slate-500 dark:text-slate-400 break-all">
                           &lt;{selectedMessage.from_email}&gt;
                         </span>
                       )}
@@ -2072,7 +2268,7 @@ export const MailWorkspace: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setViewPlainText((v) => !v)}
-                        className="text-[11px] font-medium text-slate-500 hover:text-[#0070F2] dark:hover:text-blue-400 underline cursor-pointer"
+                        className="text-xs md:text-[11px] font-medium text-slate-500 hover:text-[#0070F2] dark:hover:text-blue-400 underline cursor-pointer"
                       >
                         {viewPlainText ? 'Rich HTML' : 'Plain Text'}
                       </button>
@@ -2103,11 +2299,13 @@ export const MailWorkspace: React.FC = () => {
                               })
                             )
                           }
-                          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs text-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
+                          className="min-h-[44px] md:min-h-0 max-w-full inline-flex items-center gap-2 px-3 py-2 md:py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs text-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
                         >
                           <Paperclip className="w-3.5 h-3.5 text-[#0070F2] shrink-0" />
-                          <span className="max-w-[200px] truncate font-medium">{att.filename}</span>
-                          <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                          <span className="max-w-[180px] sm:max-w-[220px] truncate font-medium">
+                            {att.filename}
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
                             {formatBytesCompact(att.size)}
                           </span>
                           <Download className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -2118,16 +2316,16 @@ export const MailWorkspace: React.FC = () => {
                 )}
 
                 {/* Safe Email Body Renderer (Sandboxed iframe for HTML) */}
-                <div>
+                <div className="min-w-0">
                   {selectedMessage.html_body && !viewPlainText ? (
                     <iframe
                       title={selectedMessage.subject || 'Email body'}
                       sandbox="allow-popups allow-popups-to-escape-sandbox"
                       srcDoc={buildSandboxedEmailDocument(selectedMessage.html_body, isDark)}
-                      className="w-full min-h-[340px] h-[50vh] border-0 bg-transparent rounded"
+                      className="w-full min-h-[300px] sm:min-h-[340px] h-[48vh] border-0 bg-transparent rounded"
                     />
                   ) : (
-                    <pre className="whitespace-pre-wrap font-sans text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+                    <pre className="whitespace-pre-wrap break-words font-sans text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
                       {selectedMessage.text_body || selectedMessage.snippet || '(Empty message)'}
                     </pre>
                   )}
@@ -2142,17 +2340,17 @@ export const MailWorkspace: React.FC = () => {
                     {threadMessages.map((tm) => (
                       <div
                         key={tm.id}
-                        className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-2 bg-slate-50/50 dark:bg-slate-950/50"
+                        className="rounded-lg border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 space-y-2 bg-slate-50/50 dark:bg-slate-950/50"
                       >
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200 break-words">
                             {tm.from_name || tm.from_email}
                           </span>
                           <span className="text-slate-500 dark:text-slate-400 tabular-nums">
                             {formatFullMailDate(tm.date_sent)}
                           </span>
                         </div>
-                        <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
+                        <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
                           {tm.text_body || tm.snippet}
                         </p>
                       </div>
@@ -2182,13 +2380,13 @@ export const MailWorkspace: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowShortcuts(false)}
-                className="p-1 rounded text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                className="p-1.5 rounded text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
                 aria-label="Close shortcuts"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+            <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
               {[
                 ['/', 'Focus search'],
                 ['c', 'Compose new email'],
