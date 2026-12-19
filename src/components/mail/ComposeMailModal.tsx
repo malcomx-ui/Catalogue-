@@ -24,7 +24,7 @@ import {
   formatBytesCompact,
   htmlToPlainText,
   plainTextToHtml,
-  sanitizeEmailHtmlClient,
+  sanitizeSignatureHtmlClient,
   type EmailMessage,
   type LinkedMortgageCollection,
   type MailAccount,
@@ -187,7 +187,7 @@ export const ComposeMailModal: React.FC<ComposeMailModalProps> = ({
   const resolveSignatureForAccount = useCallback(
     (acc: MailAccount | undefined, currentMode: ComposeMode) => {
       if (!acc) return { enabled: false, html: '' };
-      const html = sanitizeEmailHtmlClient(acc.signature_html || '');
+      const html = sanitizeSignatureHtmlClient(acc.signature_html || '');
       if (!html.trim()) return { enabled: false, html: '' };
       if (currentMode === 'draft') {
         return { enabled: false, html };
@@ -325,7 +325,7 @@ export const ComposeMailModal: React.FC<ComposeMailModalProps> = ({
   }, [accountId, accounts, isOpen, mode, signatureCustomized, resolveSignatureForAccount]);
 
   const buildCombinedPayload = useCallback(() => {
-    const cleanSigHtml = includeSignature ? sanitizeEmailHtmlClient(signatureHtml).trim() : '';
+    const cleanSigHtml = includeSignature ? sanitizeSignatureHtmlClient(signatureHtml).trim() : '';
     const cleanSigText = cleanSigHtml ? htmlToPlainText(cleanSigHtml) : '';
 
     const finalTextBody = cleanSigText ? `${body}\n\n--\n${cleanSigText}` : body;
@@ -970,12 +970,12 @@ export const ComposeMailModal: React.FC<ComposeMailModalProps> = ({
                   ) : null}
 
                   {signatureHtml.trim() ? (
-                    <div className="overflow-auto max-h-[140px]">
+                    <div className="overflow-auto max-h-[190px]">
                       <iframe
                         title="Active email signature preview"
                         sandbox="allow-popups allow-popups-to-escape-sandbox"
                         srcDoc={buildSandboxedEmailDocument(signatureHtml, isDark)}
-                        className="w-full h-[110px] border-0 bg-transparent rounded"
+                        className="w-full min-h-[140px] border-0 bg-transparent rounded"
                       />
                     </div>
                   ) : (

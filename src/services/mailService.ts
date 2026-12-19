@@ -273,16 +273,140 @@ export function formatBytesCompact(bytes?: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function sanitizeEmailHtmlClient(rawHtml: string): string {
-  return String(rawHtml || '')
+const SAFE_DATA_IMAGE_RE =
+  /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=\s]+$/i;
+const SAFE_HTTPS_URL_RE = /^https:\/\/[^\s"'<>\\]+$/i;
+const SAFE_CID_URL_RE = /^cid:[a-z0-9._@+-]+$/i;
+
+function escapeHtmlAttr(val: string): string {
+  return String(val || '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export function isSafeMailImageSrc(rawSrc: string, allowCid = false): boolean {
+  const src = String(rawSrc || '').trim();
+  if (!src || src.length > 900_000) return false;
+  if (SAFE_HTTPS_URL_RE.test(src)) return true;
+  if (SAFE_DATA_IMAGE_RE.test(src)) return true;
+  if (allowCid && SAFE_CID_URL_RE.test(src)) return true;
+  return false;
+}
+
+function sanitizeInlineStyleValue(rawStyle: string): string {
+  const cleaned = String(rawStyle || '')
+    .replace(/expression\s*\([^)]*\)/gi, '')
+    .replace(/url\s*\([^)]*\)/gi, '')
+    .replace(/javascript\s*:/gi, '')
+    .replace(/vbscript\s*:/gi, '')
+    .replace(/@import/gi, '')
+    .replace(/-moz-binding/gi, '')
+    .trim();
+  return cleaned.slice(0, 600);
+}
+
+function sanitizeImgElementTag(tagHtml: string, allowCid = false): string {
+  const attrs: Record<string, string> = {};
+  const attrRegex = /([a-z0-9:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+  let match: RegExpExecArray | null;
+  while ((match = attrRegex.exec(tagHtml)) !== null) {
+    const name = match[1].toLowerCase();
+    const value = match[2] ?? match[3] ?? match[4] ?? '';
+    attrs[name] = value;
+  }
+
+  let src = String(attrs.src || '').trim().replace(/\s+/g, '');
+  if (/^data:image\/jpg;base64,/i.test(src)) {
+    src = src.replace(/^data:image\/jpg;base64,/i, 'data:image/jpeg;base64,');
+  }
+  if (!isSafeMailImageSrc(src, allowCid)) {
+    return '';
+  }
+
+  const outAttrs: string[] = [`src="${escapeHtmlAttr(src)}"`];
+
+  const alt = String(attrs.alt || '').trim().slice(0, 180);
+  outAttrs.push(`alt="${escapeHtmlAttr(alt || 'Embedded image')}"`);
+
+  if (attrs.width && /^\d{1,4}(px|%)?$/i.test(attrs.width.trim())) {
+    outAttrs.push(`width="${escapeHtmlAttr(attrs.width.trim())}"`);
+  }
+  if (attrs.height && /^\d{1,4}(px|%)?$/i.test(attrs.height.trim())) {
+    outAttrs.push(`height="${escapeHtmlAttr(attrs.height.trim())}"`);
+  }
+
+  const safeStyle = sanitizeInlineStyleValue(attrs.style || '');
+  if (safeStyle) {
+    outAttrs.push(`style="${escapeHtmlAttr(safeStyle)}"`);
+  }
+
+  outAttrs.push('referrerpolicy="no-referrer"');
+  return `<img ${outAttrs.join(' ')} />`;
+}
+
+export function sanitizeEmailHtmlClient(rawHtml: string, options?: { stripStyles?: boolean }): string {
+  let html = String(rawHtml || '');
+  if (!html) return '';
+
+  html = html
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
     .replace(/<object[\s\S]*?<\/object>/gi, '')
     .replace(/<embed[\s\S]*?>/gi, '')
+    .replace(/<applet[\s\S]*?<\/applet>/gi, '')
     .replace(/<form[\s\S]*?<\/form>/gi, '')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, '')
+    .replace(/<math[\s\S]*?<\/math>/gi, '')
     .replace(/<base[\s\S]*?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|src)\s*=\s*(['"])\s*(javascript:|vbscript:|data:text\/html)[^'"]*\2/gi, '$1="#"');
+    .replace(/<meta[\s\S]*?>/gi, '')
+    .replace(/<link[\s\S]*?>/gi, '');
+
+  if (options?.stripStyles) {
+    html = html.replace(/<style[\s\S]*?<\/style>/gi, '');
+  }
+
+  // Strip inline event handlers
+  html = html.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+
+  // Sanitize every <img> tag explicitly (preserving safe HTTPS and base64 raster data URIs)
+  html = html.replace(/<img\b[^>]*>/gi, (imgTag) =>
+    sanitizeImgElementTag(imgTag, !options?.stripStyles)
+  );
+
+  // Validate href attributes (allow only https, http, mailto, tel, or #)
+  html = html.replace(
+    /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+    (_full, dVal, sVal, uVal) => {
+      const val = String(dVal ?? sVal ?? uVal ?? '').trim();
+      if (/^(https?:\/\/|mailto:|tel:|#)/i.test(val)) {
+        return `href="${escapeHtmlAttr(val)}"`;
+      }
+      return 'href="#"';
+    }
+  );
+
+  // Neutralize unsafe src on any remaining non-img elements
+  html = html.replace(
+    /(<(?!img\b)[a-z0-9:-]+[^>]*?)\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+    '$1'
+  );
+
+  // Clean dangerous CSS expressions inside style attributes
+  html = html.replace(
+    /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi,
+    (_full, dVal, sVal) => {
+      const safe = sanitizeInlineStyleValue(dVal ?? sVal ?? '');
+      return safe ? `style="${escapeHtmlAttr(safe)}"` : '';
+    }
+  );
+
+  return html;
+}
+
+export function sanitizeSignatureHtmlClient(rawHtml: string): string {
+  return sanitizeEmailHtmlClient(rawHtml, { stripStyles: true }).slice(0, 900_000).trim();
 }
 
 export function htmlToPlainText(rawHtml: string): string {
@@ -319,6 +443,7 @@ export function buildSandboxedEmailDocument(rawHtml: string, isDark: boolean): s
 <html>
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data: cid:; style-src 'unsafe-inline'; font-src https: data:;" />
 <base target="_blank" />
 <style>
   html, body {
@@ -332,7 +457,7 @@ export function buildSandboxedEmailDocument(rawHtml: string, isDark: boolean): s
     word-break: break-word;
     overflow-wrap: anywhere;
   }
-  img { max-width: 100%; height: auto; }
+  img { max-width: 100%; height: auto; display: inline-block; }
   a { color: ${linkColor}; }
   pre, code { white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
   blockquote {

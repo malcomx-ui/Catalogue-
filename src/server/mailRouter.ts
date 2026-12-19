@@ -259,29 +259,139 @@ function sanitizeFilename(raw: string, fallback = 'attachment.bin'): string {
   return cleaned || fallback;
 }
 
-function sanitizeEmailHtmlServer(rawHtml: string): string {
-  const html = String(rawHtml || '');
+const SAFE_DATA_IMAGE_RE =
+  /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=\s]+$/i;
+const SAFE_HTTPS_URL_RE = /^https:\/\/[^\s"'<>\\]+$/i;
+const SAFE_CID_URL_RE = /^cid:[a-z0-9._@+-]+$/i;
+
+function escapeHtmlAttrServer(val: string): string {
+  return String(val || '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function isSafeImageSrcServer(rawSrc: string, allowCid = false): boolean {
+  const src = String(rawSrc || '').trim();
+  if (!src || src.length > 900_000) return false;
+  if (SAFE_HTTPS_URL_RE.test(src)) return true;
+  if (SAFE_DATA_IMAGE_RE.test(src)) return true;
+  if (allowCid && SAFE_CID_URL_RE.test(src)) return true;
+  return false;
+}
+
+function sanitizeStyleValueServer(rawStyle: string): string {
+  return String(rawStyle || '')
+    .replace(/expression\s*\([^)]*\)/gi, '')
+    .replace(/url\s*\([^)]*\)/gi, '')
+    .replace(/javascript\s*:/gi, '')
+    .replace(/vbscript\s*:/gi, '')
+    .replace(/@import/gi, '')
+    .replace(/-moz-binding/gi, '')
+    .trim()
+    .slice(0, 600);
+}
+
+function sanitizeImgTagServer(tagHtml: string, allowCid = false): string {
+  const attrs: Record<string, string> = {};
+  const attrRegex = /([a-z0-9:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+  let match: RegExpExecArray | null;
+  while ((match = attrRegex.exec(tagHtml)) !== null) {
+    const name = match[1].toLowerCase();
+    const value = match[2] ?? match[3] ?? match[4] ?? '';
+    attrs[name] = value;
+  }
+
+  let src = String(attrs.src || '').trim().replace(/\s+/g, '');
+  if (/^data:image\/jpg;base64,/i.test(src)) {
+    src = src.replace(/^data:image\/jpg;base64,/i, 'data:image/jpeg;base64,');
+  }
+  if (!isSafeImageSrcServer(src, allowCid)) {
+    return '';
+  }
+
+  const outAttrs: string[] = [`src="${escapeHtmlAttrServer(src)}"`];
+  const alt = String(attrs.alt || '').trim().slice(0, 180);
+  outAttrs.push(`alt="${escapeHtmlAttrServer(alt || 'Embedded image')}"`);
+
+  if (attrs.width && /^\d{1,4}(px|%)?$/i.test(attrs.width.trim())) {
+    outAttrs.push(`width="${escapeHtmlAttrServer(attrs.width.trim())}"`);
+  }
+  if (attrs.height && /^\d{1,4}(px|%)?$/i.test(attrs.height.trim())) {
+    outAttrs.push(`height="${escapeHtmlAttrServer(attrs.height.trim())}"`);
+  }
+
+  const safeStyle = sanitizeStyleValueServer(attrs.style || '');
+  if (safeStyle) {
+    outAttrs.push(`style="${escapeHtmlAttrServer(safeStyle)}"`);
+  }
+
+  outAttrs.push('referrerpolicy="no-referrer"');
+  return `<img ${outAttrs.join(' ')} />`;
+}
+
+function sanitizeEmailHtmlServer(rawHtml: string, options?: { stripStyles?: boolean; maxLen?: number }): string {
+  let html = String(rawHtml || '');
   if (!html) return '';
-  return html
+
+  html = html
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
     .replace(/<object[\s\S]*?<\/object>/gi, '')
     .replace(/<embed[\s\S]*?>/gi, '')
+    .replace(/<applet[\s\S]*?<\/applet>/gi, '')
     .replace(/<form[\s\S]*?<\/form>/gi, '')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, '')
+    .replace(/<math[\s\S]*?<\/math>/gi, '')
     .replace(/<base[\s\S]*?>/gi, '')
-    .replace(/<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|src)\s*=\s*(['"])\s*(javascript:|vbscript:|data:text\/html)[^'"]*\2/gi, '$1="#"')
-    .slice(0, 350000);
+    .replace(/<meta[\s\S]*?>/gi, '')
+    .replace(/<link[\s\S]*?>/gi, '');
+
+  if (options?.stripStyles) {
+    html = html.replace(/<style[\s\S]*?<\/style>/gi, '');
+  }
+
+  html = html.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+
+  // Preserve safe <img> tags (HTTPS URLs and data:image/png|jpeg|webp|gif;base64)
+  html = html.replace(/<img\b[^>]*>/gi, (imgTag) =>
+    sanitizeImgTagServer(imgTag, !options?.stripStyles)
+  );
+
+  // Validate href attributes
+  html = html.replace(
+    /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+    (_full, dVal, sVal, uVal) => {
+      const val = String(dVal ?? sVal ?? uVal ?? '').trim();
+      if (/^(https?:\/\/|mailto:|tel:|#)/i.test(val)) {
+        return `href="${escapeHtmlAttrServer(val)}"`;
+      }
+      return 'href="#"';
+    }
+  );
+
+  // Strip src on any non-img element
+  html = html.replace(
+    /(<(?!img\b)[a-z0-9:-]+[^>]*?)\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+    '$1'
+  );
+
+  // Clean dangerous CSS inside style attributes
+  html = html.replace(
+    /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi,
+    (_full, dVal, sVal) => {
+      const safe = sanitizeStyleValueServer(dVal ?? sVal ?? '');
+      return safe ? `style="${escapeHtmlAttrServer(safe)}"` : '';
+    }
+  );
+
+  const maxLen = options?.maxLen ?? 1_500_000;
+  return html.slice(0, maxLen);
 }
 
 function sanitizeSignatureHtmlServer(rawHtml: string): string {
-  const html = sanitizeEmailHtmlServer(rawHtml)
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<link[^>]*>/gi, '')
-    .replace(/expression\s*\([^)]*\)/gi, '')
-    .slice(0, 24000);
-  return html.trim();
+  return sanitizeEmailHtmlServer(rawHtml, { stripStyles: true, maxLen: 900_000 }).trim();
 }
 
 function stripHtmlToPlainText(rawHtml: string): string {
@@ -401,8 +511,8 @@ const MAIL_ACCOUNTS_FIELDS = [
   { name: 'oldest_synced_date', type: 'text', required: false },
   { name: 'last_synced_at', type: 'text', required: false },
   { name: 'is_active', type: 'bool', required: false },
-  { name: 'signature_html', type: 'text', required: false },
-  { name: 'signature_text', type: 'text', required: false },
+  { name: 'signature_html', type: 'text', required: false, max: 1500000 },
+  { name: 'signature_text', type: 'text', required: false, max: 50000 },
   { name: 'signature_enabled_compose', type: 'bool', required: false },
   { name: 'signature_enabled_reply_forward', type: 'bool', required: false },
   { name: 'is_default_account', type: 'bool', required: false },
@@ -425,8 +535,8 @@ const EMAIL_MESSAGES_FIELDS = [
   { name: 'bcc_addresses', type: 'text', required: false },
   { name: 'subject', type: 'text', required: false },
   { name: 'snippet', type: 'text', required: false },
-  { name: 'text_body', type: 'text', required: false },
-  { name: 'html_body', type: 'text', required: false },
+  { name: 'text_body', type: 'text', required: false, max: 500000 },
+  { name: 'html_body', type: 'text', required: false, max: 1500000 },
   { name: 'date_sent', type: 'text', required: false },
   { name: 'is_read', type: 'bool', required: false },
   { name: 'is_starred', type: 'bool', required: false },
@@ -449,7 +559,7 @@ async function ensureSinglePbCollection(
   pbRequest: MailRouterDeps['pbRequest'],
   suToken: string,
   name: string,
-  fieldsDef: Array<{ name: string; type: string; required: boolean }>,
+  fieldsDef: Array<{ name: string; type: string; required: boolean; max?: number }>,
   indexes: string[],
   timeoutMs = 5000
 ): Promise<{ ok: boolean; created?: boolean; addedFields: string[]; error?: string }> {
@@ -509,14 +619,35 @@ async function ensureSinglePbCollection(
     });
 
     const addedFields: string[] = [];
+    let fieldLimitUpdated = false;
     for (const def of fieldsDef) {
-      if (!byName.has(def.name)) {
+      const existing = byName.get(def.name);
+      if (!existing) {
         const nextField = usesV23Fields
           ? { ...def }
-          : { name: def.name, type: def.type, required: Boolean(def.required), options: {} };
+          : {
+              name: def.name,
+              type: def.type,
+              required: Boolean(def.required),
+              options: def.max ? { max: def.max } : {},
+            };
         currentList.push(nextField);
         byName.set(def.name, nextField);
         addedFields.push(def.name);
+      } else if (def.max && def.type === 'text') {
+        if (usesV23Fields) {
+          const curMax = Number(existing.max || 0);
+          if (curMax < def.max) {
+            existing.max = def.max;
+            fieldLimitUpdated = true;
+          }
+        } else {
+          const curMax = Number(existing?.options?.max || 0);
+          if (curMax < def.max) {
+            existing.options = { ...(existing.options || {}), max: def.max };
+            fieldLimitUpdated = true;
+          }
+        }
       }
     }
 
@@ -531,7 +662,7 @@ async function ensureSinglePbCollection(
       }
     });
 
-    if (addedFields.length === 0 && !rulesChanged) {
+    if (addedFields.length === 0 && !rulesChanged && !fieldLimitUpdated) {
       return { ok: true, addedFields: [] };
     }
 
@@ -1101,7 +1232,42 @@ export function createMailRouter(deps: MailRouterDeps): Router {
           const ccStr = formatAddressList(parsed?.cc || msg.envelope?.cc);
           const subject = String(parsed?.subject || msg.envelope?.subject || '(No Subject)').trim();
           const textBody = String(parsed?.text || '').slice(0, 200000);
-          const htmlBody = sanitizeEmailHtmlServer(typeof parsed?.html === 'string' ? parsed.html : '');
+          const attachments: MailAttachmentMeta[] = Array.isArray(parsed?.attachments)
+            ? parsed.attachments.slice(0, 20).map((att, idx) => {
+                const buf = Buffer.isBuffer(att.content) ? att.content : null;
+                const size = Number(att.size || buf?.length || 0);
+                return {
+                  index: idx,
+                  filename: sanitizeFilename(att.filename || `attachment-${idx + 1}`),
+                  contentType: String(att.contentType || 'application/octet-stream'),
+                  size,
+                  cid: att.cid ? String(att.cid) : undefined,
+                  ...(buf && size > 0 && size <= MAX_STORED_INLINE_ATTACHMENT_BYTES
+                    ? { contentBase64: buf.toString('base64') }
+                    : {}),
+                };
+              })
+            : [];
+
+          // Resolve safe raster CID inline images (e.g., e-signature logos) into data URIs for reader display
+          let rawHtmlBody = typeof parsed?.html === 'string' ? parsed.html : '';
+          if (rawHtmlBody && attachments.length > 0) {
+            for (const att of attachments) {
+              if (!att.cid || !att.contentBase64) continue;
+              const mime = String(att.contentType || '').toLowerCase();
+              if (!/^image\/(png|jpeg|jpg|webp|gif)$/.test(mime)) continue;
+              const normalizedMime = mime === 'image/jpg' ? 'image/jpeg' : mime;
+              const cleanCid = att.cid.replace(/^<+|>+$/g, '').trim();
+              if (!cleanCid) continue;
+              const escapedCid = cleanCid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              rawHtmlBody = rawHtmlBody.replace(
+                new RegExp(`cid:${escapedCid}`, 'gi'),
+                `data:${normalizedMime};base64,${att.contentBase64}`
+              );
+            }
+          }
+
+          const htmlBody = sanitizeEmailHtmlServer(rawHtmlBody);
           const snippet = buildSnippet(textBody, htmlBody);
 
           const dateVal = parsed?.date || (msg.internalDate instanceof Date ? msg.internalDate : new Date());
@@ -1120,23 +1286,6 @@ export function createMailRouter(deps: MailRouterDeps): Router {
           const flags = msg.flags instanceof Set ? msg.flags : new Set<string>();
           const isRead = localFolder === 'sent' || localFolder === 'drafts' || flags.has('\\Seen');
           const isStarred = flags.has('\\Flagged');
-
-          const attachments: MailAttachmentMeta[] = Array.isArray(parsed?.attachments)
-            ? parsed.attachments.slice(0, 20).map((att, idx) => {
-                const buf = Buffer.isBuffer(att.content) ? att.content : null;
-                const size = Number(att.size || buf?.length || 0);
-                return {
-                  index: idx,
-                  filename: sanitizeFilename(att.filename || `attachment-${idx + 1}`),
-                  contentType: String(att.contentType || 'application/octet-stream'),
-                  size,
-                  cid: att.cid ? String(att.cid) : undefined,
-                  ...(buf && size > 0 && size <= MAX_STORED_INLINE_ATTACHMENT_BYTES
-                    ? { contentBase64: buf.toString('base64') }
-                    : {}),
-                };
-              })
-            : [];
 
           await createMessageRecord(storageToken, {
             account_id: account.id,
@@ -2077,6 +2226,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       subject,
       text: textBody || undefined,
       html: htmlBody || undefined,
+      attachDataUrls: true,
       ...(inReplyTo ? { inReplyTo } : {}),
       ...(references ? { references } : {}),
       attachments: smtpAttachments,

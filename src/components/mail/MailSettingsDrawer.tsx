@@ -19,12 +19,14 @@ import {
   ShieldCheck,
   Save,
   Star,
+  ImagePlus,
 } from 'lucide-react';
 import {
   MailService,
   buildSandboxedEmailDocument,
+  formatBytesCompact,
   htmlToPlainText,
-  sanitizeEmailHtmlClient,
+  sanitizeSignatureHtmlClient,
   type MailAccount,
 } from '../../services/mailService';
 
@@ -70,6 +72,67 @@ const EMPTY_ACCOUNT_FORM: AccountFormState = {
   sync_window_days: 90,
   is_default_account: false,
 };
+
+const MAX_SIGNATURE_LOGO_BYTES = 500 * 1024; // 500 KB
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error(`Failed to read "${file.name}".`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function rasterizeSvgFileToPngDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`Failed to read "${file.name}".`));
+    reader.onload = () => {
+      const rawSvg = String(reader.result || '');
+      // Strip scripts, foreignObject, and inline event handlers before rasterizing
+      const cleanedSvg = rawSvg
+        .replace(/<script[\s\S]*?<\/script>/gi, '')
+        .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+        .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+        .replace(/(href|xlink:href)\s*=\s*(['"])\s*(javascript:|vbscript:)[^'"]*\2/gi, '');
+
+      const blob = new Blob([cleanedSvg], { type: 'image/svg+xml;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const naturalW = img.naturalWidth || 320;
+          const naturalH = img.naturalHeight || 120;
+          const maxDim = 480;
+          const scale = Math.min(2, maxDim / Math.max(naturalW, naturalH, 1));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(naturalW * scale));
+          canvas.height = Math.max(1, Math.round(naturalH * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Could not initialize image canvas for SVG conversion.'));
+            return;
+          }
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const pngDataUrl = canvas.toDataURL('image/png');
+          resolve(pngDataUrl);
+        } catch {
+          reject(new Error('Failed to convert SVG logo to PNG.'));
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(blobUrl);
+        reject(new Error('Invalid or unreadable SVG logo file.'));
+      };
+      img.src = blobUrl;
+    };
+    reader.readAsText(file);
+  });
+}
 
 function buildFirmTemplateHtml(displayName: string, email: string): string {
   const safeName = (displayName || 'Managing Chambers').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -162,7 +225,9 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
     smtp: { ok: boolean; error?: string };
   } | null>(null);
 
+  const [uploadingLogo, setUploadingLogo] = useState<boolean>(false);
   const visualEditorRef = useRef<HTMLDivElement | null>(null);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   const isDark =
     typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
@@ -225,7 +290,14 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
       void MailService.getSettings(preferred.id)
         .then((res) => {
           const fresh = res.accounts.find((a) => a.id === preferred.id) || res.accounts[0];
-          if (fresh) syncAccountToSignatureForm(fresh);
+          if (fresh) {
+            syncAccountToSignatureForm(fresh);
+            if (visualEditorRef.current) {
+              visualEditorRef.current.innerHTML = sanitizeSignatureHtmlClient(
+                fresh.signature_html || ''
+              );
+            }
+          }
         })
         .catch(() => null);
     }
@@ -236,7 +308,7 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
     if (!isOpen || tab !== 'signature' || editorMode !== 'visual') return;
     const el = visualEditorRef.current;
     if (!el) return;
-    const safe = sanitizeEmailHtmlClient(sigHtml);
+    const safe = sanitizeSignatureHtmlClient(sigHtml);
     if (el.innerHTML !== safe) {
       el.innerHTML = safe;
     }
@@ -251,7 +323,7 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
     setDrawerNotice(null);
     syncAccountToSignatureForm(found);
     if (visualEditorRef.current && found) {
-      visualEditorRef.current.innerHTML = sanitizeEmailHtmlClient(found.signature_html || '');
+      visualEditorRef.current.innerHTML = sanitizeSignatureHtmlClient(found.signature_html || '');
     }
   };
 
@@ -260,10 +332,118 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
     visualEditorRef.current.focus();
     try {
       document.execCommand(command, false, value);
-      const updated = sanitizeEmailHtmlClient(visualEditorRef.current.innerHTML);
+      const updated = sanitizeSignatureHtmlClient(visualEditorRef.current.innerHTML);
       setSigHtml(updated);
     } catch {
       // fallback ignored
+    }
+  };
+
+  const insertSignatureSnippet = (snippetHtml: string, preferTopIfUnfocused = false) => {
+    if (editorMode === 'visual' && visualEditorRef.current) {
+      const el = visualEditorRef.current;
+      const selection = window.getSelection();
+      const selectionInside =
+        selection &&
+        selection.rangeCount > 0 &&
+        el.contains(selection.getRangeAt(0).commonAncestorContainer);
+
+      if (selectionInside) {
+        el.focus();
+        try {
+          document.execCommand('insertHTML', false, snippetHtml);
+          const cleaned = sanitizeSignatureHtmlClient(el.innerHTML);
+          setSigHtml(cleaned);
+          return;
+        } catch {
+          // fall through to manual append/prepend
+        }
+      }
+
+      const current = sanitizeSignatureHtmlClient(el.innerHTML || sigHtml);
+      const next = preferTopIfUnfocused
+        ? `${snippetHtml}\n${current}`
+        : `${current}\n${snippetHtml}`;
+      const cleaned = sanitizeSignatureHtmlClient(next);
+      el.innerHTML = cleaned;
+      setSigHtml(cleaned);
+      return;
+    }
+
+    setSigHtml((prev) =>
+      sanitizeSignatureHtmlClient(
+        preferTopIfUnfocused ? `${snippetHtml}\n${prev}` : `${prev}\n${snippetHtml}`
+      )
+    );
+  };
+
+  const handleLogoFileSelected = async (file: File | null) => {
+    if (!file) return;
+    setDrawerNotice(null);
+
+    if (file.size > MAX_SIGNATURE_LOGO_BYTES) {
+      setDrawerNotice({
+        type: 'error',
+        text: `Logo must be 500 KB or smaller (selected file is ${formatBytesCompact(file.size)}).`,
+      });
+      if (logoInputRef.current) logoInputRef.current.value = '';
+      return;
+    }
+
+    const lowerName = file.name.toLowerCase();
+    const mime = (file.type || '').toLowerCase();
+    const isSvg = mime === 'image/svg+xml' || lowerName.endsWith('.svg');
+    const isAllowedRaster =
+      ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(mime) ||
+      /\.(png|jpe?g|webp)$/i.test(lowerName);
+
+    if (!isSvg && !isAllowedRaster) {
+      setDrawerNotice({
+        type: 'error',
+        text: 'Unsupported logo format. Upload a PNG, JPG, SVG, or WebP image (max 500 KB).',
+      });
+      if (logoInputRef.current) logoInputRef.current.value = '';
+      return;
+    }
+
+    setUploadingLogo(true);
+    try {
+      let dataUrl = isSvg
+        ? await rasterizeSvgFileToPngDataUrl(file)
+        : await readFileAsDataUrl(file);
+
+      if (/^data:image\/jpg;base64,/i.test(dataUrl)) {
+        dataUrl = dataUrl.replace(/^data:image\/jpg;base64,/i, 'data:image/jpeg;base64,');
+      }
+
+      if (!/^data:image\/(png|jpeg|webp|gif);base64,[a-z0-9+/=\s]+$/i.test(dataUrl)) {
+        throw new Error('Selected file could not be encoded as a valid signature image.');
+      }
+
+      const safeAlt = (
+        file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() ||
+        sigDisplayName ||
+        'Firm logo'
+      )
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+      const logoBlock = `<p style="margin: 0 0 8px 0;"><img src="${dataUrl}" alt="${safeAlt}" style="max-height: 64px; max-width: 240px; width: auto; height: auto; display: block;" /></p>`;
+      insertSignatureSnippet(logoBlock, true);
+      setDrawerNotice({
+        type: 'success',
+        text: `Logo "${file.name}" inserted into signature. Click Save E-Signature to apply across Compose.`,
+      });
+    } catch (err: any) {
+      setDrawerNotice({
+        type: 'error',
+        text: err?.message || 'Failed to upload signature logo.',
+      });
+    } finally {
+      setUploadingLogo(false);
+      if (logoInputRef.current) logoInputRef.current.value = '';
     }
   };
 
@@ -279,19 +459,7 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
     const safeHref = cleanUrl.replace(/"/g, '&quot;');
     const safeLabel = (linkText.trim() || cleanUrl).replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const anchorHtml = `<a href="${safeHref}" style="color: #0070F2;">${safeLabel}</a>`;
-    if (editorMode === 'visual' && visualEditorRef.current) {
-      visualEditorRef.current.focus();
-      try {
-        document.execCommand('insertHTML', false, anchorHtml);
-        setSigHtml(sanitizeEmailHtmlClient(visualEditorRef.current.innerHTML));
-      } catch {
-        const next = `${sigHtml}${anchorHtml}`;
-        setSigHtml(next);
-        visualEditorRef.current.innerHTML = sanitizeEmailHtmlClient(next);
-      }
-    } else {
-      setSigHtml((prev) => `${prev}${anchorHtml}`);
-    }
+    insertSignatureSnippet(anchorHtml, false);
     setShowLinkInput(false);
     setLinkUrl('https://');
     setLinkText('');
@@ -299,19 +467,7 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
 
   const handleInsertDivider = () => {
     const dividerHtml = '<hr style="border: none; border-top: 1px solid #cbd5e1; margin: 8px 0;" />';
-    if (editorMode === 'visual' && visualEditorRef.current) {
-      visualEditorRef.current.focus();
-      try {
-        document.execCommand('insertHTML', false, dividerHtml);
-        setSigHtml(sanitizeEmailHtmlClient(visualEditorRef.current.innerHTML));
-      } catch {
-        const next = `${sigHtml}\n${dividerHtml}`;
-        setSigHtml(next);
-        visualEditorRef.current.innerHTML = sanitizeEmailHtmlClient(next);
-      }
-    } else {
-      setSigHtml((prev) => `${prev}\n${dividerHtml}`);
-    }
+    insertSignatureSnippet(dividerHtml, false);
   };
 
   const handleApplyFirmTemplate = () => {
@@ -321,7 +477,7 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
     );
     setSigHtml(tpl);
     if (visualEditorRef.current) {
-      visualEditorRef.current.innerHTML = sanitizeEmailHtmlClient(tpl);
+      visualEditorRef.current.innerHTML = sanitizeSignatureHtmlClient(tpl);
     }
     setDrawerNotice(null);
   };
@@ -335,7 +491,7 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
     setSavingSignature(true);
     setDrawerNotice(null);
     try {
-      const cleanedHtml = sanitizeEmailHtmlClient(sigHtml);
+      const cleanedHtml = sanitizeSignatureHtmlClient(sigHtml);
       const res = await MailService.saveSettings({
         accountId: sigAccountId,
         display_name: sigDisplayName.trim() || undefined,
@@ -723,6 +879,29 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
                       >
                         <Minus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                       </button>
+                      <span className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" aria-hidden="true" />
+                      <input
+                        ref={logoInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg"
+                        className="hidden"
+                        onChange={(e) => void handleLogoFileSelected(e.target.files?.[0] || null)}
+                        aria-label="Upload signature logo image"
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingLogo}
+                        onClick={() => logoInputRef.current?.click()}
+                        className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs sm:text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        title="Upload firm logo (PNG, JPG, SVG, or WebP, max 500 KB)"
+                      >
+                        {uploadingLogo ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0070F2]" />
+                        ) : (
+                          <ImagePlus className="w-3.5 h-3.5 text-[#0070F2]" />
+                        )}
+                        <span>{uploadingLogo ? 'Uploading...' : 'Upload Logo'}</span>
+                      </button>
                       <div className="flex-1" />
                       <button
                         type="button"
@@ -769,9 +948,9 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
                         suppressContentEditableWarning
                         onInput={(e) => {
                           const raw = (e.currentTarget as HTMLDivElement).innerHTML;
-                          setSigHtml(sanitizeEmailHtmlClient(raw));
+                          setSigHtml(sanitizeSignatureHtmlClient(raw));
                         }}
-                        className="min-h-[150px] max-h-[240px] overflow-y-auto p-3.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none break-words"
+                        className="min-h-[160px] max-h-[260px] overflow-y-auto p-3.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none break-words [&_img]:max-w-full [&_img]:h-auto"
                         aria-label="Rich-text e-signature editor"
                       />
                     ) : (
@@ -780,10 +959,13 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
                         onChange={(e) => setSigHtml(e.target.value)}
                         rows={7}
                         placeholder="<p><strong>Name</strong><br/>M/S Muhumuza, Kiiza &amp; Co. Advocates</p>"
-                        className="w-full p-3.5 text-xs font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none resize-y min-h-[150px]"
+                        className="w-full p-3.5 text-xs font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none resize-y min-h-[160px]"
                         aria-label="HTML e-signature source"
                       />
                     )}
+                    <div className="px-3 py-1.5 bg-slate-50/70 dark:bg-slate-900/70 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+                      Supports PNG, JPG, SVG, or WebP logos up to 500 KB, as well as HTTPS image URLs.
+                    </div>
                   </div>
                 </div>
 

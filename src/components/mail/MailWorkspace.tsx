@@ -178,8 +178,8 @@ export const MailWorkspace: React.FC = () => {
   const [loadingDetail, setLoadingDetail] = useState<boolean>(false);
   const [viewPlainText, setViewPlainText] = useState<boolean>(false);
 
-  // Mobile (<768px) Folder Drawer state
-  const [mobileFoldersOpen, setMobileFoldersOpen] = useState<boolean>(false);
+  // Collapsible Folders, Smart Views & Settings Drawer state (desktop + mobile)
+  const [foldersDrawerOpen, setFoldersDrawerOpen] = useState<boolean>(false);
 
   // Bulk Triage State
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
@@ -379,14 +379,14 @@ export const MailWorkspace: React.FC = () => {
   }, [linkModalOpen, linkSearch]);
 
   const openSettings = (tab: MailSettingsTab = 'signature') => {
-    setMobileFoldersOpen(false);
+    setFoldersDrawerOpen(false);
     setSettingsInitialTab(tab);
     setSettingsOpen(true);
   };
 
   const openCompose = useCallback(
     (mode: ComposeMode, src?: EmailMessage | null) => {
-      setMobileFoldersOpen(false);
+      setFoldersDrawerOpen(false);
       if (!activeAccount) {
         setSettingsInitialTab('accounts');
         setSettingsOpen(true);
@@ -404,7 +404,7 @@ export const MailWorkspace: React.FC = () => {
     setPage(1);
     setSelectedId(null);
     setCheckedIds(new Set());
-    setMobileFoldersOpen(false);
+    setFoldersDrawerOpen(false);
   };
 
   const handleToggleStar = useCallback(
@@ -486,8 +486,8 @@ export const MailWorkspace: React.FC = () => {
       }
 
       if (e.key === 'Escape') {
-        if (mobileFoldersOpen) {
-          setMobileFoldersOpen(false);
+        if (foldersDrawerOpen) {
+          setFoldersDrawerOpen(false);
           return;
         }
         if (showShortcuts) {
@@ -560,7 +560,7 @@ export const MailWorkspace: React.FC = () => {
   }, [
     composeOpen,
     settingsOpen,
-    mobileFoldersOpen,
+    foldersDrawerOpen,
     showShortcuts,
     showBulkSnooze,
     showBulkMove,
@@ -608,7 +608,7 @@ export const MailWorkspace: React.FC = () => {
     if (!activeAccount?.id) return;
     setBackfilling(true);
     setStatusNotice(null);
-    setMobileFoldersOpen(false);
+    setFoldersDrawerOpen(false);
     try {
       const res = await MailService.loadOlderHistory(activeAccount.id, 90);
       if (res.account) {
@@ -870,24 +870,22 @@ export const MailWorkspace: React.FC = () => {
 
   const allOnPageSelected = messages.length > 0 && checkedIds.size === messages.length;
 
-  const renderFolderRailContent = (isMobileDrawer: boolean) => (
+  const renderFoldersDrawerContent = () => (
     <>
-      <div className="p-3">
+      <div className="p-3 border-b border-slate-200/80 dark:border-slate-800/80">
         <button
           type="button"
           onClick={() => openCompose('new')}
-          className={`w-full inline-flex items-center justify-center gap-2 px-4 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap cursor-pointer ${
-            isMobileDrawer ? 'min-h-[44px]' : 'py-2.5'
-          }`}
+          className="w-full min-h-[44px] md:min-h-[38px] inline-flex items-center justify-center gap-2 px-4 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>Compose</span>
         </button>
       </div>
 
-      {/* Account switcher inside mobile folder drawer */}
-      {isMobileDrawer && accounts.length > 1 && (
-        <div className="px-3 pb-2">
+      {/* Account switcher inside drawer when multiple accounts exist */}
+      {accounts.length > 1 && (
+        <div className="px-3 pt-3 pb-1">
           <label className="block text-[11px] font-semibold text-slate-400 dark:text-slate-500 mb-1">
             Active Mailbox
           </label>
@@ -899,7 +897,7 @@ export const MailWorkspace: React.FC = () => {
               setCheckedIds(new Set());
               setPage(1);
             }}
-            className="w-full min-h-[44px] px-2.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+            className="w-full min-h-[44px] md:min-h-[36px] px-2.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
             aria-label="Switch active mailbox"
           >
             {accounts.map((acc) => (
@@ -912,7 +910,7 @@ export const MailWorkspace: React.FC = () => {
         </div>
       )}
 
-      <nav aria-label="Mail navigation" className="flex-1 overflow-y-auto px-2 pb-3 space-y-4">
+      <nav aria-label="Mail folders and smart views" className="flex-1 overflow-y-auto px-2 py-3 space-y-4">
         {/* Mailboxes Section */}
         <div className="space-y-0.5">
           <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
@@ -926,16 +924,14 @@ export const MailWorkspace: React.FC = () => {
                 key={item.id}
                 type="button"
                 onClick={() => handleSelectFolder(item.id)}
-                className={`w-full flex items-center justify-between px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                  isMobileDrawer ? 'min-h-[44px] py-2' : 'py-1.5'
-                } ${
+                className={`w-full min-h-[44px] md:min-h-[36px] flex items-center justify-between px-3 py-2 md:py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                   isActive
                     ? 'bg-[#0070F2]/10 dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-blue-300 font-semibold'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
                 }`}
               >
                 <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon className="w-4 h-4 md:w-3.5 md:h-3.5 shrink-0" />
+                  <Icon className="w-4 h-4 shrink-0" />
                   <span className="truncate">{item.label}</span>
                 </span>
                 {item.count !== undefined && (
@@ -961,16 +957,14 @@ export const MailWorkspace: React.FC = () => {
                 key={item.id}
                 type="button"
                 onClick={() => handleSelectFolder(item.id)}
-                className={`w-full flex items-center justify-between px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                  isMobileDrawer ? 'min-h-[44px] py-2' : 'py-1.5'
-                } ${
+                className={`w-full min-h-[44px] md:min-h-[36px] flex items-center justify-between px-3 py-2 md:py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                   isActive
                     ? 'bg-[#0070F2]/10 dark:bg-[#0070F2]/20 text-[#0057D2] dark:text-blue-300 font-semibold'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
                 }`}
               >
                 <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon className="w-4 h-4 md:w-3.5 md:h-3.5 shrink-0" />
+                  <Icon className="w-4 h-4 shrink-0" />
                   <span className="truncate">{item.label}</span>
                 </span>
                 {item.count !== undefined && (
@@ -982,57 +976,72 @@ export const MailWorkspace: React.FC = () => {
             );
           })}
         </div>
+
+        {/* Settings & History Section inside Drawer */}
+        <div className="space-y-0.5 pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
+          <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+            Mail Settings &amp; Sync
+          </p>
+          <button
+            type="button"
+            onClick={() => openSettings('signature')}
+            className="w-full min-h-[44px] md:min-h-[36px] flex items-center gap-2.5 px-3 py-2 md:py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+          >
+            <PenLine className="w-4 h-4 text-[#0070F2] shrink-0" />
+            <span className="truncate">E-Signature &amp; Logo</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openSettings('accounts')}
+            className="w-full min-h-[44px] md:min-h-[36px] flex items-center gap-2.5 px-3 py-2 md:py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+          >
+            <Settings className="w-4 h-4 shrink-0" />
+            <span className="truncate">cPanel Mailbox Settings</span>
+          </button>
+          {activeAccount && (
+            <button
+              type="button"
+              onClick={handleLoadOlderHistory}
+              disabled={backfilling}
+              className="w-full min-h-[44px] md:min-h-[36px] flex items-center gap-2.5 px-3 py-2 md:py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              {backfilling ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[#0070F2] shrink-0" />
+              ) : (
+                <History className="w-4 h-4 shrink-0" />
+              )}
+              <span className="truncate">
+                {backfilling ? 'Loading Older History...' : 'Load Older History'}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setFoldersDrawerOpen(false);
+              setShowShortcuts(true);
+            }}
+            className="hidden md:flex w-full min-h-[36px] items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+          >
+            <Keyboard className="w-4 h-4 shrink-0" />
+            <span className="truncate">Keyboard Shortcuts</span>
+          </button>
+        </div>
       </nav>
 
-      {/* Rail Footer */}
-      <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2 text-[11px] text-slate-500 dark:text-slate-400">
+      {/* Drawer Footer Metadata */}
+      <div className="px-3.5 py-2.5 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5 tabular-nums">
         {activeAccount ? (
           <>
-            <p className="truncate tabular-nums">
-              Synced since {formatWindowDate(activeAccount.oldest_synced_date)}
+            <p className="truncate font-medium text-slate-700 dark:text-slate-300">
+              {activeAccount.email_address}
             </p>
-            {isMobileDrawer && (
-              <button
-                type="button"
-                onClick={handleLoadOlderHistory}
-                disabled={backfilling}
-                className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50 cursor-pointer"
-              >
-                {backfilling ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0070F2]" /> : <History className="w-3.5 h-3.5" />}
-                <span>{backfilling ? 'Loading Older...' : 'Load Older History'}</span>
-              </button>
-            )}
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => openSettings('signature')}
-                className={`text-[#0070F2] dark:text-blue-400 hover:underline font-medium cursor-pointer ${
-                  isMobileDrawer ? 'min-h-[40px] inline-flex items-center' : ''
-                }`}
-              >
-                Edit E-Signature
-              </button>
-              {!isMobileDrawer && (
-                <button
-                  type="button"
-                  onClick={() => setShowShortcuts((v) => !v)}
-                  className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                  title="Keyboard shortcuts (?)"
-                  aria-label="Keyboard shortcuts"
-                >
-                  <Keyboard className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {isMobileDrawer && (
-                <button
-                  type="button"
-                  onClick={() => openSettings('accounts')}
-                  className="min-h-[40px] inline-flex items-center text-slate-600 dark:text-slate-300 font-medium cursor-pointer"
-                >
-                  Mailbox Settings
-                </button>
-              )}
-            </div>
+            <p className="truncate">
+              Synced since {formatWindowDate(activeAccount.oldest_synced_date)}
+              {activeAccount.last_synced_at
+                ? ` · Updated ${formatShortMailDate(activeAccount.last_synced_at)}`
+                : ''}
+            </p>
           </>
         ) : (
           <button
@@ -1049,7 +1058,7 @@ export const MailWorkspace: React.FC = () => {
 
   return (
     <div className="flex flex-col w-full max-w-full h-[calc(100dvh-8.5rem)] md:h-[calc(100vh-7.5rem)] min-h-[520px] md:min-h-[620px] bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-      {/* Compact Mobile Top Header (shown on <768px only when on Thread List; Reading Pane has its own sticky Back header) */}
+      {/* Compact Mobile Top Header (<768px; hidden when Reading Pane is open) */}
       <div
         className={`md:hidden px-2.5 py-1.5 bg-slate-50/95 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 items-center justify-between gap-1.5 shrink-0 ${
           selectedId ? 'hidden' : 'flex'
@@ -1058,9 +1067,9 @@ export const MailWorkspace: React.FC = () => {
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
-            onClick={() => setMobileFoldersOpen(true)}
+            onClick={() => setFoldersDrawerOpen(true)}
             className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-            aria-label="Open mail folders"
+            aria-label="Open folders and mail settings"
           >
             <Menu className="w-5 h-5" />
           </button>
@@ -1087,15 +1096,6 @@ export const MailWorkspace: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => openSettings('signature')}
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
-            aria-label="Mail settings and e-signature"
-            title="Mail Settings & E-Signature"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
             onClick={() => openCompose('new')}
             className="min-h-[44px] px-3 inline-flex items-center justify-center gap-1 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
             aria-label="Compose new email"
@@ -1106,14 +1106,47 @@ export const MailWorkspace: React.FC = () => {
         </div>
       </div>
 
-      {/* Desktop Top Workspace Strip (md and above) */}
-      <div className="hidden md:flex px-4 py-2.5 bg-slate-50/90 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Mail className="w-4 h-4 text-[#0070F2] shrink-0" />
-          <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-            Firm Mail
-          </h1>
+      {/* Desktop Top Bar with Collapsible Drawer Toggle + Compact Folder Switcher (md+) */}
+      <div className="hidden md:flex px-3.5 py-2 bg-slate-50/90 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setFoldersDrawerOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            aria-label="Open folders, smart views, and mail settings"
+            title="Folders, Smart Views & Settings"
+          >
+            <Menu className="w-4 h-4 text-[#0070F2]" />
+            <span>Folders</span>
+          </button>
+
+          {/* Compact Folder / Smart View Switcher */}
+          <select
+            value={folder}
+            onChange={(e) => handleSelectFolder(e.target.value as MailFolder)}
+            className="text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0070F2] cursor-pointer"
+            aria-label="Switch mailbox folder or smart view"
+          >
+            <optgroup label="Mailboxes">
+              {folderItems.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.label}
+                  {item.count !== undefined ? ` (${item.count})` : ''}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="Smart Views">
+              {smartViewItems.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.label}
+                  {item.count !== undefined ? ` (${item.count})` : ''}
+                </option>
+              ))}
+            </optgroup>
+          </select>
+
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">/</span>
+
           {accounts.length > 1 ? (
             <select
               value={activeAccount?.id || ''}
@@ -1123,7 +1156,7 @@ export const MailWorkspace: React.FC = () => {
                 setCheckedIds(new Set());
                 setPage(1);
               }}
-              className="text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+              className="max-w-[220px] text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#0070F2] truncate"
               aria-label="Active mailbox"
             >
               {accounts.map((acc) => (
@@ -1139,22 +1172,10 @@ export const MailWorkspace: React.FC = () => {
             </span>
           )}
 
-          {activeAccount && (
-            <div className="hidden xl:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              <span aria-hidden="true">·</span>
-              <span>
-                Window:{' '}
-                {activeAccount.oldest_synced_date
-                  ? `Since ${formatWindowDate(activeAccount.oldest_synced_date)}`
-                  : `Last ${activeAccount.sync_window_days || 90} days`}
-              </span>
-              {activeAccount.last_synced_at && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>Last sync {formatShortMailDate(activeAccount.last_synced_at)}</span>
-                </>
-              )}
-            </div>
+          {activeAccount?.last_synced_at && (
+            <span className="hidden xl:inline text-xs text-slate-400 dark:text-slate-500 tabular-nums whitespace-nowrap">
+              · Synced {formatShortMailDate(activeAccount.last_synced_at)}
+            </span>
           )}
         </div>
 
@@ -1171,30 +1192,11 @@ export const MailWorkspace: React.FC = () => {
 
           <button
             type="button"
-            onClick={handleLoadOlderHistory}
-            disabled={backfilling || !activeAccount}
-            className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => openCompose('new')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0070F2] hover:bg-[#0057D2] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {backfilling ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0070F2]" /> : <History className="w-3.5 h-3.5" />}
-            <span>{backfilling ? 'Loading...' : 'Load Older History'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openSettings('signature')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <PenLine className="w-3.5 h-3.5 text-[#0070F2]" />
-            <span>E-Signature</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openSettings('accounts')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Settings className="w-3.5 h-3.5" />
-            <span>Settings</span>
+            <Plus className="w-3.5 h-3.5" />
+            <span>Compose</span>
           </button>
         </div>
       </div>
@@ -1227,19 +1229,19 @@ export const MailWorkspace: React.FC = () => {
         </div>
       )}
 
-      {/* Mobile Folder Drawer Overlay (<768px) */}
-      {mobileFoldersOpen && (
+      {/* Collapsible Folders, Smart Views & Mail Settings Drawer (Desktop + Mobile) */}
+      {foldersDrawerOpen && (
         <div
-          className="fixed inset-0 z-40 md:hidden flex"
+          className="fixed inset-0 z-40 flex"
           role="dialog"
           aria-modal="true"
-          aria-label="Mail folders and smart views"
+          aria-label="Mail folders, smart views, and settings"
         >
           <div
             className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
-            onClick={() => setMobileFoldersOpen(false)}
+            onClick={() => setFoldersDrawerOpen(false)}
           />
-          <aside className="relative z-10 w-[82vw] max-w-[300px] h-full bg-slate-50 dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+          <aside className="relative z-10 w-[82vw] max-w-[300px] sm:w-[290px] h-full bg-slate-50 dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
             <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <Mail className="w-4 h-4 text-[#0070F2] shrink-0" />
@@ -1249,28 +1251,23 @@ export const MailWorkspace: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setMobileFoldersOpen(false)}
-                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                onClick={() => setFoldersDrawerOpen(false)}
+                className="min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:p-1.5 inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
                 aria-label="Close folders drawer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5 md:w-4 md:h-4" />
               </button>
             </div>
-            {renderFolderRailContent(true)}
+            {renderFoldersDrawerContent()}
           </aside>
         </div>
       )}
 
-      {/* 3-Pane Lark Mail Workspace Body (1 active pane on <768px, 3 panes on md+) */}
+      {/* 2-Pane Desktop / 1-Pane Mobile Workspace Body (Left: Thread List, Right: Reading Pane) */}
       <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
-        {/* Pane 1: Desktop Folder Rail (md+) */}
-        <aside className="hidden md:flex w-48 lg:w-56 border-r border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/60 flex-col shrink-0">
-          {renderFolderRailContent(false)}
-        </aside>
-
-        {/* Pane 2: Searchable Thread List & Bulk Triage Bar */}
+        {/* Pane 1: Searchable Thread List & Bulk Triage Bar */}
         <section
-          className={`w-full md:w-80 lg:w-[385px] min-w-0 border-r-0 md:border-r border-slate-200 dark:border-slate-800 flex-col shrink-0 bg-white dark:bg-slate-900 ${
+          className={`w-full md:w-[340px] lg:w-[390px] xl:w-[420px] min-w-0 border-r-0 md:border-r border-slate-200 dark:border-slate-800 flex-col shrink-0 bg-white dark:bg-slate-900 ${
             selectedId ? 'hidden md:flex' : 'flex'
           }`}
         >
