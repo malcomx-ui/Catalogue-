@@ -23,6 +23,11 @@ import {
   Database,
   ExternalLink,
   KeyRound,
+  Copy,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  RefreshCw,
 } from 'lucide-react';
 import {
   MailService,
@@ -238,8 +243,31 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
   } | null>(null);
 
   const [uploadingLogo, setUploadingLogo] = useState<boolean>(false);
+  const [copiedSchema, setCopiedSchema] = useState<boolean>(false);
+  const [showSchemaPreview, setShowSchemaPreview] = useState<boolean>(false);
   const visualEditorRef = useRef<HTMLDivElement | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleCopySchemaJson = async () => {
+    const schema = storageStatus?.schemaImportJson;
+    if (!schema || schema.length === 0) return;
+    try {
+      const text = JSON.stringify(schema, null, 2);
+      await navigator.clipboard.writeText(text);
+      setCopiedSchema(true);
+      onNotify({
+        type: 'success',
+        text: 'Copied PocketBase collection schema JSON. Paste it in PocketBase Admin → Settings → Import collections.',
+      });
+      window.setTimeout(() => setCopiedSchema(false), 2500);
+    } catch {
+      setShowSchemaPreview(true);
+      setDrawerNotice({
+        type: 'error',
+        text: 'Clipboard access blocked. Expand the schema JSON below and copy it manually.',
+      });
+    }
+  };
 
   const isDark =
     typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
@@ -1020,71 +1048,185 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
           ) : (
             /* cPanel Accounts Tab */
             <div className="space-y-5 pb-2">
-              {/* PocketBase Persistence Status Card */}
-              {storageStatus && (
-                <div
-                  className={`rounded-lg border p-3 text-xs space-y-2 ${
-                    storageStatus.backend !== 'pocketbase'
-                      ? 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/70 text-amber-900 dark:text-amber-200'
-                      : !storageStatus.hasStableEncryptionKey
-                        ? 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200'
-                        : 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/60 text-emerald-900 dark:text-emerald-200'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0 font-semibold">
-                      <Database className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">
-                        {storageStatus.backend === 'pocketbase'
-                          ? 'PocketBase Durable Storage Ready'
-                          : 'PocketBase Mail Collections Needed'}
-                      </span>
-                    </div>
-                    <a
-                      href={storageStatus.pocketbaseAdminUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[11px] font-medium underline hover:opacity-80 shrink-0"
-                    >
-                      <span>PocketBase Admin</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
+              {/* PocketBase Persistence & Provisioning Diagnostics Card */}
+              {storageStatus && (() => {
+                const isFullyReady =
+                  storageStatus.backend === 'pocketbase' && !storageStatus.hasSchemaDrift;
+                const needsAttention = !isFullyReady || !storageStatus.hasStableEncryptionKey;
+                const missingAccFields = storageStatus.missingFields?.mail_accounts || [];
+                const missingMsgFields = storageStatus.missingFields?.email_messages || [];
+                const hasSchemaJson =
+                  Array.isArray(storageStatus.schemaImportJson) &&
+                  storageStatus.schemaImportJson.length > 0;
+                const schemaJsonText = hasSchemaJson
+                  ? JSON.stringify(storageStatus.schemaImportJson, null, 2)
+                  : '';
 
-                  {storageStatus.backend === 'pocketbase' ? (
+                return (
+                  <div
+                    className={`rounded-lg border p-3.5 text-xs space-y-2.5 ${
+                      needsAttention
+                        ? 'bg-amber-50/85 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/70 text-amber-950 dark:text-amber-100'
+                        : 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/60 text-emerald-900 dark:text-emerald-200'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 font-semibold">
+                        <Database className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">
+                          {isFullyReady
+                            ? 'PocketBase Mail Collections Ready'
+                            : storageStatus.missingCollections.length > 0
+                              ? 'PocketBase Collections Missing'
+                              : storageStatus.hasSchemaDrift
+                                ? 'PocketBase Schema Update Needed'
+                                : 'PocketBase Storage Diagnostics'}
+                        </span>
+                      </div>
+                      <a
+                        href={storageStatus.pocketbaseAdminUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium underline hover:opacity-80 shrink-0"
+                      >
+                        <span>PocketBase Admin</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+
                     <p className="text-[11px] leading-relaxed opacity-90">
-                      {storageStatus.hasStableEncryptionKey
-                        ? 'Accounts, encrypted IMAP/SMTP credentials, sync cursors, and email messages are persisted in mail_accounts and email_messages.'
-                        : 'Connected to mail_accounts and email_messages, but MAIL_ENCRYPTION_KEY is not configured in server environment variables. Configure MAIL_ENCRYPTION_KEY so saved passwords survive server restarts and redeploys.'}
+                      {storageStatus.message}
                     </p>
-                  ) : (
-                    <>
-                      <p className="text-[11px] leading-relaxed">
-                        {storageStatus.missingCollections.length > 0
-                          ? `Missing PocketBase collections: ${storageStatus.missingCollections.join(', ')}. `
-                          : ''}
-                        {storageStatus.message ||
-                          'Ensure mail_accounts and email_messages exist in PocketBase before saving mailboxes.'}
-                      </p>
+
+                    {/* Collection-level & exact missing-field breakdown */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] pt-0.5">
+                      <div className="rounded-md border border-black/10 dark:border-white/10 bg-white/60 dark:bg-slate-950/40 px-2.5 py-2 space-y-0.5">
+                        <div className="flex items-center justify-between gap-2 font-medium">
+                          <span className="font-mono">mail_accounts</span>
+                          <span>
+                            {storageStatus.mailAccountsReady
+                              ? missingAccFields.length === 0
+                                ? 'Ready'
+                                : `${missingAccFields.length} missing`
+                              : 'Missing'}
+                          </span>
+                        </div>
+                        {missingAccFields.length > 0 && (
+                          <p className="text-[10px] leading-snug opacity-85 break-words font-mono">
+                            {missingAccFields.join(', ')}
+                          </p>
+                        )}
+                      </div>
+                      <div className="rounded-md border border-black/10 dark:border-white/10 bg-white/60 dark:bg-slate-950/40 px-2.5 py-2 space-y-0.5">
+                        <div className="flex items-center justify-between gap-2 font-medium">
+                          <span className="font-mono">email_messages</span>
+                          <span>
+                            {storageStatus.emailMessagesReady
+                              ? missingMsgFields.length === 0
+                                ? 'Ready'
+                                : `${missingMsgFields.length} missing`
+                              : 'Missing'}
+                          </span>
+                        </div>
+                        {missingMsgFields.length > 0 && (
+                          <p className="text-[10px] leading-snug opacity-85 break-words font-mono">
+                            {missingMsgFields.join(', ')}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Superuser auth guidance when auto-create cannot authenticate */}
+                    {storageStatus.superuserAuthStatus !== 'authenticated' && (
+                      <div className="rounded-md border border-amber-300/70 dark:border-amber-800/70 bg-amber-100/60 dark:bg-amber-950/50 px-2.5 py-2 text-[11px] leading-relaxed">
+                        <span className="font-semibold">
+                          {storageStatus.superuserAuthStatus === 'env_missing'
+                            ? 'Superuser env vars not set: '
+                            : 'Superuser auth failed: '}
+                        </span>
+                        <span>
+                          {storageStatus.superuserError ||
+                            'Configure POCKETBASE_ADMIN_EMAIL and POCKETBASE_ADMIN_PASSWORD on the server for automatic provisioning, or import the schema JSON below in PocketBase Admin.'}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Action Row: Provision + Copy Schema JSON + Preview Toggle */}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
                       {onBootstrapStorage && (
                         <button
                           type="button"
                           onClick={() => void onBootstrapStorage()}
                           disabled={bootstrappingStorage}
-                          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-700 hover:bg-amber-800 disabled:opacity-60 text-white text-[11px] font-semibold cursor-pointer"
+                          className={`min-h-[38px] sm:min-h-[32px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] font-semibold cursor-pointer disabled:opacity-60 transition-colors ${
+                            isFullyReady
+                              ? 'border border-emerald-300 dark:border-emerald-800 bg-white/80 dark:bg-slate-900 text-emerald-900 dark:text-emerald-200 hover:bg-white dark:hover:bg-slate-800'
+                              : 'bg-amber-700 hover:bg-amber-800 text-white'
+                          }`}
                         >
-                          {bootstrappingStorage && <Loader2 className="w-3 h-3 animate-spin" />}
+                          {bootstrappingStorage ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-3 h-3" />
+                          )}
                           <span>
                             {bootstrappingStorage
-                              ? 'Bootstrapping Collections...'
-                              : 'Bootstrap PocketBase Collections'}
+                              ? 'Provisioning...'
+                              : isFullyReady
+                                ? 'Re-check & Sync Schema'
+                                : 'Provision Collections'}
                           </span>
                         </button>
                       )}
-                    </>
-                  )}
-                </div>
-              )}
+
+                      {hasSchemaJson && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopySchemaJson()}
+                            className="min-h-[38px] sm:min-h-[32px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300/80 dark:border-slate-700 bg-white/90 dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800 text-[11px] font-medium cursor-pointer"
+                          >
+                            {copiedSchema ? (
+                              <Check className="w-3 h-3 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>{copiedSchema ? 'Schema Copied' : 'Copy Schema JSON'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowSchemaPreview((p) => !p)}
+                            className="min-h-[38px] sm:min-h-[32px] inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-[11px] font-medium underline hover:opacity-80 cursor-pointer"
+                          >
+                            {showSchemaPreview ? (
+                              <ChevronUp className="w-3 h-3" />
+                            ) : (
+                              <ChevronDown className="w-3 h-3" />
+                            )}
+                            <span>{showSchemaPreview ? 'Hide JSON' : 'View JSON'}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    {showSchemaPreview && hasSchemaJson && (
+                      <div className="space-y-1.5 pt-1">
+                        <p className="text-[11px] opacity-85">
+                          In PocketBase Admin, open <strong>Settings → Import collections</strong>, paste this JSON, review, and click <strong>Load from JSON</strong> → <strong>Confirm and import</strong>.
+                        </p>
+                        <textarea
+                          readOnly
+                          value={schemaJsonText}
+                          onFocus={(e) => e.currentTarget.select()}
+                          rows={8}
+                          aria-label="PocketBase mail collection import schema JSON"
+                          className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 p-2.5 font-mono text-[10px] leading-snug text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#0070F2]"
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Re-enter Password Notice when existing account cannot decrypt with current server key */}
               {accountForm.id &&

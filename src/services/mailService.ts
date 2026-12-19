@@ -54,23 +54,65 @@ export interface MailFolderCursor {
   fetchedTotal?: number;
 }
 
+export type SuperuserAuthStatus = 'authenticated' | 'env_missing' | 'auth_failed';
+
+export interface CollectionBootstrapDetail {
+  ok: boolean;
+  created?: boolean;
+  upToDate?: boolean;
+  addedFields: string[];
+  addedIndexes: string[];
+  rulesUpdated?: boolean;
+  missingFields: string[];
+  error?: string;
+}
+
 export interface MailStorageStatus {
-  backend: 'pocketbase' | 'missing_collections' | 'auth_required' | 'unreachable';
+  backend: 'pocketbase' | 'missing_collections' | 'auth_blocked' | 'unreachable';
   pocketbaseUrl: string;
   pocketbaseAdminUrl: string;
-  collections: {
-    mail_accounts: boolean;
-    email_messages: boolean;
-  };
+  mailAccountsReady: boolean;
+  emailMessagesReady: boolean;
   missingCollections: string[];
+  missingFields: {
+    mail_accounts: string[];
+    email_messages: string[];
+  };
+  hasSchemaDrift: boolean;
+  hasSuperuserAuth: boolean;
   superuserConfigured: boolean;
+  superuserAuthStatus: SuperuserAuthStatus;
+  superuserError?: string;
   hasStableEncryptionKey: boolean;
   encryptionKeySource:
     | 'MAIL_ENCRYPTION_KEY'
     | 'POCKETBASE_ADMIN_PASSWORD'
     | 'APP_SECRET'
     | 'ephemeral';
-  message?: string;
+  lastError?: string;
+  message: string;
+  schemaImportJson: Array<Record<string, any>>;
+}
+
+export interface MailBootstrapResponse {
+  success: boolean;
+  provisioned: boolean;
+  ready: boolean;
+  superuserAuthStatus?: SuperuserAuthStatus;
+  superuserError?: string;
+  storage: MailStorageStatus;
+  bootstrapResult?: {
+    ok: boolean;
+    mailAccounts: CollectionBootstrapDetail | null;
+    emailMessages: CollectionBootstrapDetail | null;
+  } | null;
+  missingCollections?: string[];
+  missingFields?: {
+    mail_accounts: string[];
+    email_messages: string[];
+  };
+  schemaImportJson?: Array<Record<string, any>>;
+  error?: string;
 }
 
 export interface MailAccount {
@@ -612,27 +654,39 @@ export const MailService = {
     return res.storage;
   },
 
-  async bootstrapStorage(): Promise<{
-    success: boolean;
-    storage: MailStorageStatus;
-    error?: string;
-  }> {
-    const token = getEffectiveMailAuthToken();
-    const res = await fetch('/api/mail/bootstrap', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-    });
+  async bootstrapStorage(): Promise<MailBootstrapResponse> {
+    const run = async (attempt = 0): Promise<Response> => {
+      const token = getEffectiveMailAuthToken();
+      const response = await fetch('/api/mail/bootstrap', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
+      if (response.status === 401 && attempt === 0 && (token || pb.authStore.token)) {
+        const refreshed = await tryRefreshPbSessionOnce();
+        if (refreshed) return run(1);
+      }
+      return response;
+    };
+    const res = await run();
     const data = await res.json().catch(() => null);
     if (!data?.storage) {
       throw new Error(data?.error || `PocketBase bootstrap failed (HTTP ${res.status})`);
     }
     return {
       success: Boolean(res.ok && data.success !== false),
+      provisioned: Boolean(data.provisioned),
+      ready: Boolean(data.ready),
+      superuserAuthStatus: data.superuserAuthStatus,
+      superuserError: data.superuserError,
       storage: data.storage as MailStorageStatus,
+      bootstrapResult: data.bootstrapResult ?? null,
+      missingCollections: data.missingCollections,
+      missingFields: data.missingFields,
+      schemaImportJson: data.schemaImportJson,
       error: data.error,
     };
   },

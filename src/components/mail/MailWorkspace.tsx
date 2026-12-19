@@ -266,19 +266,32 @@ export const MailWorkspace: React.FC = () => {
     try {
       const res = await MailService.bootstrapStorage();
       setStorageStatus(res.storage);
-      if (res.success && res.storage.backend === 'pocketbase') {
-        setStatusNotice({
-          type: 'success',
-          text: 'PocketBase mail collections (mail_accounts & email_messages) are ready.',
-        });
+      if (res.success && res.ready && res.storage.backend === 'pocketbase') {
+        const createdParts: string[] = [];
+        if (res.bootstrapResult?.mailAccounts?.created) createdParts.push('created mail_accounts');
+        if (res.bootstrapResult?.emailMessages?.created) createdParts.push('created email_messages');
+        const addedFieldsCount =
+          (res.bootstrapResult?.mailAccounts?.addedFields?.length || 0) +
+          (res.bootstrapResult?.emailMessages?.addedFields?.length || 0);
+        const addedIndexesCount =
+          (res.bootstrapResult?.mailAccounts?.addedIndexes?.length || 0) +
+          (res.bootstrapResult?.emailMessages?.addedIndexes?.length || 0);
+        const summary =
+          createdParts.length > 0
+            ? `Provisioned PocketBase mail storage (${createdParts.join(' & ')}).`
+            : addedFieldsCount > 0 || addedIndexesCount > 0
+              ? `Synced PocketBase mail schema (+${addedFieldsCount} fields, +${addedIndexesCount} indexes).`
+              : 'PocketBase mail collections, indexes, and Super Admin rules are up to date.';
+        setStatusNotice({ type: 'success', text: summary });
         await loadAccounts();
       } else {
         setStatusNotice({
           type: 'error',
           text:
             res.error ||
+            res.superuserError ||
             res.storage.message ||
-            'Could not auto-create PocketBase collections. Create them in PocketBase Admin or configure superuser credentials.',
+            'Could not auto-provision PocketBase collections. Open Mail Settings to copy the schema JSON.',
         });
       }
     } catch (err: any) {
@@ -1276,8 +1289,8 @@ export const MailWorkspace: React.FC = () => {
         </div>
       </div>
 
-      {/* PocketBase Persistence / Re-Encryption Action Banner */}
-      {storageStatus && storageStatus.backend !== 'pocketbase' && (
+      {/* PocketBase Persistence / Provisioning / Schema Drift Banner */}
+      {storageStatus && (storageStatus.backend !== 'pocketbase' || storageStatus.hasSchemaDrift) && (
         <div className="px-3.5 md:px-4 py-2 bg-amber-50 dark:bg-amber-950/35 border-b border-amber-200 dark:border-amber-900/70 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <Database className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
@@ -1287,7 +1300,7 @@ export const MailWorkspace: React.FC = () => {
                 : storageStatus.message || 'PocketBase mail storage requires attention.'}
             </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => void handleBootstrapStorage()}
@@ -1295,7 +1308,14 @@ export const MailWorkspace: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-700 hover:bg-amber-800 disabled:opacity-60 text-white text-[11px] font-semibold cursor-pointer"
             >
               {bootstrappingStorage && <Loader2 className="w-3 h-3 animate-spin" />}
-              <span>{bootstrappingStorage ? 'Creating...' : 'Bootstrap Collections'}</span>
+              <span>{bootstrappingStorage ? 'Provisioning...' : 'Provision Collections'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openSettings('accounts')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 text-[11px] font-medium cursor-pointer"
+            >
+              <span>Schema JSON</span>
             </button>
             <a
               href={storageStatus.pocketbaseAdminUrl}
