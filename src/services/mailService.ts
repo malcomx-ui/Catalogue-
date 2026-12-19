@@ -1,4 +1,4 @@
-import { getPbAuthToken } from '../lib/pocketbase';
+import { pb, getPbAuthToken } from '../lib/pocketbase';
 
 export const PB_MAIL_ACCOUNTS_COLLECTION = 'mail_accounts';
 export const PB_EMAIL_MESSAGES_COLLECTION = 'email_messages';
@@ -46,6 +46,33 @@ export interface MailAttachmentItem {
   cid?: string;
 }
 
+export interface MailFolderCursor {
+  remoteFolder: string;
+  highestUid?: number;
+  lowestUid?: number;
+  lastSyncedAt?: string;
+  fetchedTotal?: number;
+}
+
+export interface MailStorageStatus {
+  backend: 'pocketbase' | 'missing_collections' | 'auth_required' | 'unreachable';
+  pocketbaseUrl: string;
+  pocketbaseAdminUrl: string;
+  collections: {
+    mail_accounts: boolean;
+    email_messages: boolean;
+  };
+  missingCollections: string[];
+  superuserConfigured: boolean;
+  hasStableEncryptionKey: boolean;
+  encryptionKeySource:
+    | 'MAIL_ENCRYPTION_KEY'
+    | 'POCKETBASE_ADMIN_PASSWORD'
+    | 'APP_SECRET'
+    | 'ephemeral';
+  message?: string;
+}
+
 export interface MailAccount {
   id: string;
   owner_user_id: string;
@@ -60,6 +87,7 @@ export interface MailAccount {
   smtp_secure: boolean;
   username: string;
   has_password: boolean;
+  needs_password_reentry?: boolean;
   sent_folder?: string;
   drafts_folder?: string;
   trash_folder?: string;
@@ -68,6 +96,7 @@ export interface MailAccount {
   synced_from_date?: string;
   oldest_synced_date?: string;
   last_synced_at?: string;
+  folder_cursors_json?: Record<string, MailFolderCursor>;
   is_active: boolean;
   signature_html?: string;
   signature_text?: string;
@@ -189,6 +218,7 @@ export interface MailListResponse {
 export interface MailSyncResult {
   fetchedCount: number;
   skippedDuplicates: number;
+  failedPersistCount?: number;
   isInitialSync?: boolean;
   syncedFromDate?: string;
   oldestSyncedDate?: string;
@@ -245,8 +275,54 @@ export interface MailLinkTargetsResponse {
   mortgages: MailLinkTargetMortgage[];
 }
 
-async function mailApiFetch<T = any>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = getPbAuthToken();
+function getEffectiveMailAuthToken(): string {
+  const fromStore = getPbAuthToken();
+  if (fromStore) return fromStore;
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem('pocketbase_auth');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.token === 'string' && parsed.token.trim()) {
+          return parsed.token.trim();
+        }
+      }
+    } catch {
+      // Ignore storage parse failures
+    }
+  }
+  return '';
+}
+
+let inFlightAuthRefresh: Promise<boolean> | null = null;
+
+async function tryRefreshPbSessionOnce(): Promise<boolean> {
+  if (inFlightAuthRefresh) return inFlightAuthRefresh;
+  inFlightAuthRefresh = (async () => {
+    try {
+      if (!pb.authStore.token) return false;
+      await pb.collection('users').authRefresh();
+      return Boolean(pb.authStore.token);
+    } catch {
+      return false;
+    } finally {
+      inFlightAuthRefresh = null;
+    }
+  })();
+  return inFlightAuthRefresh;
+}
+
+export interface MailApiError extends Error {
+  status?: number;
+  storage?: MailStorageStatus;
+}
+
+async function mailApiFetch<T = any>(
+  path: string,
+  init: RequestInit = {},
+  attempt = 0
+): Promise<T> {
+  const token = getEffectiveMailAuthToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((init.headers as Record<string, string>) || {}),
@@ -256,11 +332,27 @@ async function mailApiFetch<T = any>(path: string, init: RequestInit = {}): Prom
   }
   const res = await fetch(`/api/mail${path}`, {
     ...init,
+    credentials: 'include',
     headers,
   });
+
+  if (res.status === 401 && attempt === 0 && (token || pb.authStore.token)) {
+    const refreshed = await tryRefreshPbSessionOnce();
+    if (refreshed) {
+      return mailApiFetch<T>(path, init, 1);
+    }
+  }
+
   const data = await res.json().catch(() => null);
   if (!res.ok || data?.success === false) {
-    throw new Error(data?.error || `Mail request failed (HTTP ${res.status})`);
+    const err: MailApiError = new Error(
+      data?.error || `Mail request failed (HTTP ${res.status})`
+    );
+    err.status = res.status;
+    if (data?.storage) {
+      err.storage = data.storage as MailStorageStatus;
+    }
+    throw err;
   }
   return data as T;
 }
@@ -475,17 +567,74 @@ export function buildSandboxedEmailDocument(rawHtml: string, isDark: boolean): s
 }
 
 export const MailService = {
+  async listAccountsWithMeta(): Promise<{
+    accounts: MailAccount[];
+    fromPocketBase: boolean;
+    storage?: MailStorageStatus;
+  }> {
+    const res = await mailApiFetch<{
+      accounts?: MailAccount[];
+      fromPocketBase?: boolean;
+      storage?: MailStorageStatus;
+    }>('/accounts');
+    return {
+      accounts: Array.isArray(res.accounts) ? res.accounts : [],
+      fromPocketBase: Boolean(res.fromPocketBase),
+      storage: res.storage,
+    };
+  },
+
   async listAccounts(): Promise<MailAccount[]> {
-    const res = await mailApiFetch<{ accounts: MailAccount[] }>('/accounts');
-    return Array.isArray(res.accounts) ? res.accounts : [];
+    const res = await MailService.listAccountsWithMeta();
+    return res.accounts;
+  },
+
+  async saveAccountWithMeta(
+    input: SaveMailAccountInput
+  ): Promise<{ account: MailAccount; storage?: MailStorageStatus }> {
+    const res = await mailApiFetch<{ account: MailAccount; storage?: MailStorageStatus }>(
+      '/accounts',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+    return { account: res.account, storage: res.storage };
   },
 
   async saveAccount(input: SaveMailAccountInput): Promise<MailAccount> {
-    const res = await mailApiFetch<{ account: MailAccount }>('/accounts', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
+    const res = await MailService.saveAccountWithMeta(input);
     return res.account;
+  },
+
+  async getStorageStatus(): Promise<MailStorageStatus> {
+    const res = await mailApiFetch<{ storage: MailStorageStatus }>('/storage-status');
+    return res.storage;
+  },
+
+  async bootstrapStorage(): Promise<{
+    success: boolean;
+    storage: MailStorageStatus;
+    error?: string;
+  }> {
+    const token = getEffectiveMailAuthToken();
+    const res = await fetch('/api/mail/bootstrap', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+    const data = await res.json().catch(() => null);
+    if (!data?.storage) {
+      throw new Error(data?.error || `PocketBase bootstrap failed (HTTP ${res.status})`);
+    }
+    return {
+      success: Boolean(res.ok && data.success !== false),
+      storage: data.storage as MailStorageStatus,
+      error: data.error,
+    };
   },
 
   async getSettings(accountId?: string): Promise<MailSettingsResponse> {
@@ -508,14 +657,23 @@ export const MailService = {
     smtp: { ok: boolean; error?: string };
     detectedFolders?: Record<string, string | null>;
   }> {
-    const token = getPbAuthToken();
-    const res = await fetch(`/api/mail/accounts/${encodeURIComponent(accountId)}/test`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-    });
+    const run = async (attempt = 0): Promise<Response> => {
+      const token = getEffectiveMailAuthToken();
+      const response = await fetch(`/api/mail/accounts/${encodeURIComponent(accountId)}/test`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
+      if (response.status === 401 && attempt === 0 && (token || pb.authStore.token)) {
+        const refreshed = await tryRefreshPbSessionOnce();
+        if (refreshed) return run(1);
+      }
+      return response;
+    };
+    const res = await run();
     const data = await res.json().catch(() => null);
     if (!data) {
       throw new Error(`Connection test failed (HTTP ${res.status})`);
@@ -654,13 +812,22 @@ export const MailService = {
   },
 
   async downloadAttachment(messageId: string, index: number, filename: string): Promise<void> {
-    const token = getPbAuthToken();
-    const res = await fetch(
-      `/api/mail/messages/${encodeURIComponent(messageId)}/attachments/${index}`,
-      {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+    const run = async (attempt = 0): Promise<Response> => {
+      const token = getEffectiveMailAuthToken();
+      const response = await fetch(
+        `/api/mail/messages/${encodeURIComponent(messageId)}/attachments/${index}`,
+        {
+          credentials: 'include',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        }
+      );
+      if (response.status === 401 && attempt === 0 && (token || pb.authStore.token)) {
+        const refreshed = await tryRefreshPbSessionOnce();
+        if (refreshed) return run(1);
       }
-    );
+      return response;
+    };
+    const res = await run();
     if (!res.ok) {
       const errJson = await res.json().catch(() => null);
       throw new Error(errJson?.error || `Failed to download attachment (HTTP ${res.status})`);

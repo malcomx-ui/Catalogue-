@@ -20,6 +20,9 @@ import {
   Save,
   Star,
   ImagePlus,
+  Database,
+  ExternalLink,
+  KeyRound,
 } from 'lucide-react';
 import {
   MailService,
@@ -28,6 +31,7 @@ import {
   htmlToPlainText,
   sanitizeSignatureHtmlClient,
   type MailAccount,
+  type MailStorageStatus,
 } from '../../services/mailService';
 
 export type MailSettingsTab = 'signature' | 'accounts';
@@ -37,6 +41,10 @@ export interface MailSettingsDrawerProps {
   initialTab?: MailSettingsTab;
   accounts: MailAccount[];
   activeAccountId: string;
+  storageStatus?: MailStorageStatus | null;
+  bootstrappingStorage?: boolean;
+  onBootstrapStorage?: () => Promise<void>;
+  onStorageStatusChange?: (status: MailStorageStatus) => void;
   onClose: () => void;
   onAccountsUpdated: (accounts: MailAccount[], preferredAccountId?: string) => void;
   onNotify: (notice: { type: 'success' | 'error'; text: string }) => void;
@@ -195,6 +203,10 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
   initialTab = 'signature',
   accounts,
   activeAccountId,
+  storageStatus,
+  bootstrappingStorage = false,
+  onBootstrapStorage,
+  onStorageStatusChange,
   onClose,
   onAccountsUpdated,
   onNotify,
@@ -523,7 +535,7 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
     setTestResult(null);
     setDrawerNotice(null);
     try {
-      const saved = await MailService.saveAccount({
+      const savedRes = await MailService.saveAccountWithMeta({
         id: accountForm.id,
         display_name: accountForm.display_name.trim() || accountForm.email_address.trim(),
         email_address: accountForm.email_address.trim(),
@@ -538,18 +550,27 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
         sync_window_days: Number(accountForm.sync_window_days) || 90,
         is_default_account: accountForm.is_default_account,
       });
-      const updatedList = await MailService.listAccounts();
-      onAccountsUpdated(updatedList, saved.id);
+      const saved = savedRes.account;
+      const listRes = await MailService.listAccountsWithMeta();
+      if (listRes.storage) {
+        onStorageStatusChange?.(listRes.storage);
+      } else if (savedRes.storage) {
+        onStorageStatusChange?.(savedRes.storage);
+      }
+      onAccountsUpdated(listRes.accounts, saved.id);
       setAccountForm((prev) => ({ ...prev, id: saved.id, password: '' }));
       setDrawerNotice({
         type: 'success',
-        text: `Saved cPanel mailbox ${saved.email_address}. Password encrypted server-side.`,
+        text: `Saved cPanel mailbox ${saved.email_address} in PocketBase. Password encrypted server-side.`,
       });
       onNotify({
         type: 'success',
-        text: `Connected cPanel mailbox ${saved.email_address}.`,
+        text: `Connected cPanel mailbox ${saved.email_address} in PocketBase.`,
       });
     } catch (err: any) {
+      if (err?.storage) {
+        onStorageStatusChange?.(err.storage as MailStorageStatus);
+      }
       setDrawerNotice({ type: 'error', text: err?.message || 'Failed to save cPanel mailbox.' });
     } finally {
       setSavingAccount(false);
@@ -999,6 +1020,86 @@ export const MailSettingsDrawer: React.FC<MailSettingsDrawerProps> = ({
           ) : (
             /* cPanel Accounts Tab */
             <div className="space-y-5 pb-2">
+              {/* PocketBase Persistence Status Card */}
+              {storageStatus && (
+                <div
+                  className={`rounded-lg border p-3 text-xs space-y-2 ${
+                    storageStatus.backend !== 'pocketbase'
+                      ? 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/70 text-amber-900 dark:text-amber-200'
+                      : !storageStatus.hasStableEncryptionKey
+                        ? 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200'
+                        : 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/60 text-emerald-900 dark:text-emerald-200'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0 font-semibold">
+                      <Database className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {storageStatus.backend === 'pocketbase'
+                          ? 'PocketBase Durable Storage Ready'
+                          : 'PocketBase Mail Collections Needed'}
+                      </span>
+                    </div>
+                    <a
+                      href={storageStatus.pocketbaseAdminUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium underline hover:opacity-80 shrink-0"
+                    >
+                      <span>PocketBase Admin</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+
+                  {storageStatus.backend === 'pocketbase' ? (
+                    <p className="text-[11px] leading-relaxed opacity-90">
+                      {storageStatus.hasStableEncryptionKey
+                        ? 'Accounts, encrypted IMAP/SMTP credentials, sync cursors, and email messages are persisted in mail_accounts and email_messages.'
+                        : 'Connected to mail_accounts and email_messages, but MAIL_ENCRYPTION_KEY is not configured in server environment variables. Configure MAIL_ENCRYPTION_KEY so saved passwords survive server restarts and redeploys.'}
+                    </p>
+                  ) : (
+                    <>
+                      <p className="text-[11px] leading-relaxed">
+                        {storageStatus.missingCollections.length > 0
+                          ? `Missing PocketBase collections: ${storageStatus.missingCollections.join(', ')}. `
+                          : ''}
+                        {storageStatus.message ||
+                          'Ensure mail_accounts and email_messages exist in PocketBase before saving mailboxes.'}
+                      </p>
+                      {onBootstrapStorage && (
+                        <button
+                          type="button"
+                          onClick={() => void onBootstrapStorage()}
+                          disabled={bootstrappingStorage}
+                          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-700 hover:bg-amber-800 disabled:opacity-60 text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          {bootstrappingStorage && <Loader2 className="w-3 h-3 animate-spin" />}
+                          <span>
+                            {bootstrappingStorage
+                              ? 'Bootstrapping Collections...'
+                              : 'Bootstrap PocketBase Collections'}
+                          </span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Re-enter Password Notice when existing account cannot decrypt with current server key */}
+              {accountForm.id &&
+                accounts.find((a) => a.id === accountForm.id)?.needs_password_reentry && (
+                  <div className="rounded-lg border border-amber-200 dark:border-amber-900/70 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                    <KeyRound className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-semibold">Re-enter cPanel Mailbox Password</p>
+                      <p className="text-[11px] leading-relaxed opacity-90">
+                        Your account settings and synced emails are preserved in PocketBase, but the saved password needs to be re-encrypted with the current server key. Enter the password below and click Save Mailbox.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
               {/* Connected Accounts Selector */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5 min-w-0">

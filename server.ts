@@ -39,7 +39,33 @@ function escapePbFilter(val: string): string {
 
 function extractBearerToken(req?: Request): string {
   const authHeader = String(req?.headers?.authorization || (req?.headers as any)?.['Authorization'] || '');
-  return authHeader.replace(/^Bearer\s+/i, '').trim();
+  const bearer = authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (bearer) return bearer;
+
+  const cookieHeader = String(req?.headers?.cookie || '');
+  if (!cookieHeader) return '';
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key !== 'pb_auth' && key !== 'mk_pb_auth') continue;
+    const rawVal = part.slice(eqIdx + 1).trim();
+    if (!rawVal) continue;
+    try {
+      const decoded = decodeURIComponent(rawVal);
+      if (decoded.startsWith('{')) {
+        const parsed = JSON.parse(decoded);
+        if (typeof parsed?.token === 'string' && parsed.token.trim()) {
+          return parsed.token.replace(/^Bearer\s+/i, '').trim();
+        }
+      } else {
+        return decoded.replace(/^Bearer\s+/i, '').trim();
+      }
+    } catch {
+      // ignore malformed auth cookie
+    }
+  }
+  return '';
 }
 
 const knownMissingPbCollections = new Set<string>([
@@ -18905,6 +18931,10 @@ app.use(
     getPbSuperuserToken,
     readDatabase,
     writeDatabase,
+    pocketbaseUrl: POCKETBASE_URL,
+    clearMissingCollection: (collectionName: string) => {
+      if (collectionName) knownMissingPbCollections.delete(collectionName);
+    },
     verifyStrictSuperAdmin: async (req: Request) => {
       const bearerToken = extractBearerToken(req);
       if (!bearerToken) {
@@ -18968,7 +18998,11 @@ async function runStartupPocketBaseSync(): Promise<void> {
       bootstrapFtbMortgagesCollection(suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
       bootstrapOpbMortgagesCollection(suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
       bootstrapMortgageAccessRequestsCollection(suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
-      bootstrapMailCollections(pbRequest, suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }),
+      bootstrapMailCollections(pbRequest, suToken, { timeoutMs: STARTUP_PB_TIMEOUT_MS }).then((mailBoot) => {
+        if (mailBoot?.mailAccounts?.ok) knownMissingPbCollections.delete('mail_accounts');
+        if (mailBoot?.emailMessages?.ok) knownMissingPbCollections.delete('email_messages');
+        return mailBoot;
+      }),
     ]);
 
     const bootstrapTempPassword = String(

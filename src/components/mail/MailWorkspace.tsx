@@ -38,7 +38,11 @@ import {
   CalendarClock,
   MessagesSquare,
   Menu,
+  Database,
+  ExternalLink,
+  KeyRound,
 } from 'lucide-react';
+import { pb } from '../../lib/pocketbase';
 import {
   MailService,
   buildSandboxedEmailDocument,
@@ -50,6 +54,7 @@ import {
   type MailFolder,
   type MailFolderCounts,
   type MailLinkTargetsResponse,
+  type MailStorageStatus,
 } from '../../services/mailService';
 import { ComposeMailModal, type ComposeMode } from './ComposeMailModal';
 import { MailSettingsDrawer, type MailSettingsTab } from './MailSettingsDrawer';
@@ -206,6 +211,10 @@ export const MailWorkspace: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<MailSettingsTab>('signature');
 
+  // PocketBase Storage Diagnostics State
+  const [storageStatus, setStorageStatus] = useState<MailStorageStatus | null>(null);
+  const [bootstrappingStorage, setBootstrappingStorage] = useState<boolean>(false);
+
   // Link Matter Popover inside Reading Pane
   const [linkModalOpen, setLinkModalOpen] = useState<boolean>(false);
   const [linkSearch, setLinkSearch] = useState<string>('');
@@ -230,7 +239,11 @@ export const MailWorkspace: React.FC = () => {
   const loadAccounts = useCallback(async () => {
     setLoadingAccounts(true);
     try {
-      const list = await MailService.listAccounts();
+      const res = await MailService.listAccountsWithMeta();
+      const list = res.accounts;
+      if (res.storage) {
+        setStorageStatus(res.storage);
+      }
       setAccounts(list);
       setActiveAccountId((prev) => {
         if (prev && list.some((a) => a.id === prev)) return prev;
@@ -238,11 +251,45 @@ export const MailWorkspace: React.FC = () => {
         return def?.id || list[0]?.id || '';
       });
     } catch (err: any) {
+      if (err?.storage) {
+        setStorageStatus(err.storage as MailStorageStatus);
+      }
       setStatusNotice({ type: 'error', text: err?.message || 'Failed to load mail accounts.' });
     } finally {
       setLoadingAccounts(false);
     }
   }, []);
+
+  const handleBootstrapStorage = useCallback(async () => {
+    setBootstrappingStorage(true);
+    setStatusNotice(null);
+    try {
+      const res = await MailService.bootstrapStorage();
+      setStorageStatus(res.storage);
+      if (res.success && res.storage.backend === 'pocketbase') {
+        setStatusNotice({
+          type: 'success',
+          text: 'PocketBase mail collections (mail_accounts & email_messages) are ready.',
+        });
+        await loadAccounts();
+      } else {
+        setStatusNotice({
+          type: 'error',
+          text:
+            res.error ||
+            res.storage.message ||
+            'Could not auto-create PocketBase collections. Create them in PocketBase Admin or configure superuser credentials.',
+        });
+      }
+    } catch (err: any) {
+      setStatusNotice({
+        type: 'error',
+        text: err?.message || 'Failed to bootstrap PocketBase mail collections.',
+      });
+    } finally {
+      setBootstrappingStorage(false);
+    }
+  }, [loadAccounts]);
 
   const loadMessages = useCallback(
     async (opts?: { keepSelection?: boolean }) => {
@@ -290,6 +337,18 @@ export const MailWorkspace: React.FC = () => {
 
   useEffect(() => {
     void loadAccounts();
+  }, [loadAccounts]);
+
+  // Reload saved PocketBase accounts automatically if auth hydrates or refreshes after page reload
+  useEffect(() => {
+    const unsubscribe = pb.authStore.onChange((token) => {
+      if (token) {
+        void loadAccounts();
+      }
+    });
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
   }, [loadAccounts]);
 
   useEffect(() => {
@@ -591,13 +650,17 @@ export const MailWorkspace: React.FC = () => {
       }
       await loadMessages({ keepSelection: true });
       setStatusNotice({
-        type: 'success',
-        text:
-          res.fetchedCount > 0
+        type: res.failedPersistCount ? 'error' : 'success',
+        text: res.failedPersistCount
+          ? `Synced ${res.fetchedCount} messages, but ${res.failedPersistCount} could not be saved to PocketBase.`
+          : res.fetchedCount > 0
             ? `Synced ${res.fetchedCount} new message${res.fetchedCount === 1 ? '' : 's'} (${res.skippedDuplicates} duplicates skipped).`
             : `Mailbox up to date (${res.skippedDuplicates} already synced).`,
       });
     } catch (err: any) {
+      if (err?.storage) {
+        setStorageStatus(err.storage as MailStorageStatus);
+      }
       setStatusNotice({ type: 'error', text: err?.message || 'IMAP sync failed.' });
     } finally {
       setSyncing(false);
@@ -616,13 +679,17 @@ export const MailWorkspace: React.FC = () => {
       }
       await loadMessages({ keepSelection: true });
       setStatusNotice({
-        type: 'success',
-        text:
-          res.fetchedCount > 0
+        type: res.failedPersistCount ? 'error' : 'success',
+        text: res.failedPersistCount
+          ? `Loaded ${res.fetchedCount} older messages, but ${res.failedPersistCount} could not be saved to PocketBase.`
+          : res.fetchedCount > 0
             ? `Loaded ${res.fetchedCount} older message${res.fetchedCount === 1 ? '' : 's'} back to ${formatWindowDate(res.oldestSyncedDate)}.`
             : `No additional messages found between ${formatWindowDate(res.windowStart)} and ${formatWindowDate(res.windowEnd)}.`,
       });
     } catch (err: any) {
+      if (err?.storage) {
+        setStorageStatus(err.storage as MailStorageStatus);
+      }
       setStatusNotice({ type: 'error', text: err?.message || 'Failed to load older history.' });
     } finally {
       setBackfilling(false);
@@ -1078,7 +1145,11 @@ export const MailWorkspace: React.FC = () => {
               {FOLDER_LABELS[folder]}
             </h1>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              {activeAccount ? activeAccount.email_address : 'Connect cPanel mailbox'}
+              {activeAccount
+                ? activeAccount.email_address
+                : loadingAccounts
+                  ? 'Loading mailbox...'
+                  : 'Connect cPanel mailbox'}
             </p>
           </div>
         </div>
@@ -1168,7 +1239,11 @@ export const MailWorkspace: React.FC = () => {
             </select>
           ) : (
             <span className="text-xs text-slate-600 dark:text-slate-400 truncate">
-              {activeAccount ? activeAccount.email_address : 'No cPanel mailbox connected'}
+              {activeAccount
+                ? activeAccount.email_address
+                : loadingAccounts
+                  ? 'Loading mailbox...'
+                  : 'No cPanel mailbox connected'}
             </span>
           )}
 
@@ -1200,6 +1275,58 @@ export const MailWorkspace: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* PocketBase Persistence / Re-Encryption Action Banner */}
+      {storageStatus && storageStatus.backend !== 'pocketbase' && (
+        <div className="px-3.5 md:px-4 py-2 bg-amber-50 dark:bg-amber-950/35 border-b border-amber-200 dark:border-amber-900/70 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Database className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
+            <span className="truncate sm:whitespace-normal">
+              {storageStatus.missingCollections.length > 0
+                ? `PocketBase setup required: missing ${storageStatus.missingCollections.join(' & ')} collection${storageStatus.missingCollections.length > 1 ? 's' : ''}.`
+                : storageStatus.message || 'PocketBase mail storage requires attention.'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleBootstrapStorage()}
+              disabled={bootstrappingStorage}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-700 hover:bg-amber-800 disabled:opacity-60 text-white text-[11px] font-semibold cursor-pointer"
+            >
+              {bootstrappingStorage && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>{bootstrappingStorage ? 'Creating...' : 'Bootstrap Collections'}</span>
+            </button>
+            <a
+              href={storageStatus.pocketbaseAdminUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 text-[11px] font-medium"
+            >
+              <span>PocketBase Admin</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        </div>
+      )}
+
+      {storageStatus?.backend === 'pocketbase' && activeAccount?.needs_password_reentry && (
+        <div className="px-3.5 md:px-4 py-2 bg-amber-50 dark:bg-amber-950/35 border-b border-amber-200 dark:border-amber-900/70 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <KeyRound className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
+            <span className="truncate sm:whitespace-normal">
+              Saved mailbox &amp; synced emails loaded from PocketBase, but the encryption key changed. Re-enter the cPanel password to resume sync and sending.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => openSettings('accounts')}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-semibold cursor-pointer shrink-0"
+          >
+            <span>Update Password</span>
+          </button>
+        </div>
+      )}
 
       {/* Inline Feedback Notice */}
       {statusNotice && (
@@ -2414,6 +2541,10 @@ export const MailWorkspace: React.FC = () => {
         initialTab={settingsInitialTab}
         accounts={accounts}
         activeAccountId={activeAccount?.id || ''}
+        storageStatus={storageStatus}
+        bootstrappingStorage={bootstrappingStorage}
+        onBootstrapStorage={handleBootstrapStorage}
+        onStorageStatusChange={setStorageStatus}
         onClose={() => setSettingsOpen(false)}
         onAccountsUpdated={(updatedAccounts, preferredId) => {
           setAccounts(updatedAccounts);

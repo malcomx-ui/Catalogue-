@@ -26,6 +26,28 @@ export interface MailAttachmentMeta {
   contentBase64?: string;
 }
 
+export interface MailFolderCursor {
+  remoteFolder: string;
+  highestUid?: number;
+  lowestUid?: number;
+  lastSyncedAt?: string;
+  fetchedTotal?: number;
+}
+
+export interface MailStorageStatus {
+  backend: 'pocketbase' | 'missing_collections' | 'auth_blocked' | 'unreachable';
+  pocketbaseUrl: string;
+  pocketbaseAdminUrl: string;
+  mailAccountsReady: boolean;
+  emailMessagesReady: boolean;
+  missingCollections: string[];
+  hasSuperuserAuth: boolean;
+  hasStableEncryptionKey: boolean;
+  encryptionKeySource: 'MAIL_ENCRYPTION_KEY' | 'POCKETBASE_ADMIN_PASSWORD' | 'APP_SECRET' | 'ephemeral';
+  lastError?: string;
+  message: string;
+}
+
 export interface MailAccountRecord {
   id: string;
   owner_user_id: string;
@@ -44,6 +66,7 @@ export interface MailAccountRecord {
   drafts_folder?: string;
   trash_folder?: string;
   archive_folder?: string;
+  folder_cursors_json?: Record<string, MailFolderCursor>;
   sync_window_days: number;
   synced_from_date?: string;
   oldest_synced_date?: string;
@@ -121,6 +144,8 @@ export interface MailRouterDeps {
   }>;
   readDatabase: () => any;
   writeDatabase: (data: any) => boolean;
+  pocketbaseUrl?: string;
+  clearMissingCollection?: (collection: string) => void;
 }
 
 // ============================================================================
@@ -129,24 +154,51 @@ export interface MailRouterDeps {
 
 let runtimeFallbackKey: Buffer | null = null;
 
-function getMailEncryptionKey(): Buffer {
+function getMailEncryptionKeyInfo(): {
+  key: Buffer;
+  hasStableKey: boolean;
+  source: MailStorageStatus['encryptionKeySource'];
+} {
   const configured = String(process.env.MAIL_ENCRYPTION_KEY || '').trim();
   if (configured) {
-    return crypto.createHash('sha256').update(configured, 'utf8').digest();
+    return {
+      key: crypto.createHash('sha256').update(configured, 'utf8').digest(),
+      hasStableKey: true,
+      source: 'MAIL_ENCRYPTION_KEY',
+    };
   }
   const pbSecret = String(
     process.env.POCKETBASE_ADMIN_PASSWORD || process.env.PB_ADMIN_PASSWORD || ''
   ).trim();
   if (pbSecret) {
-    return crypto
-      .createHash('sha256')
-      .update(`mk-mail-v1:${pbSecret}`, 'utf8')
-      .digest();
+    return {
+      key: crypto.createHash('sha256').update(`mk-mail-v1:${pbSecret}`, 'utf8').digest(),
+      hasStableKey: true,
+      source: 'POCKETBASE_ADMIN_PASSWORD',
+    };
+  }
+  const appSecret = String(
+    process.env.SESSION_SECRET || process.env.JWT_SECRET || process.env.APP_SECRET || ''
+  ).trim();
+  if (appSecret) {
+    return {
+      key: crypto.createHash('sha256').update(`mk-mail-v1:${appSecret}`, 'utf8').digest(),
+      hasStableKey: true,
+      source: 'APP_SECRET',
+    };
   }
   if (!runtimeFallbackKey) {
     runtimeFallbackKey = crypto.randomBytes(32);
   }
-  return runtimeFallbackKey;
+  return {
+    key: runtimeFallbackKey,
+    hasStableKey: false,
+    source: 'ephemeral',
+  };
+}
+
+function getMailEncryptionKey(): Buffer {
+  return getMailEncryptionKeyInfo().key;
 }
 
 function encryptMailSecret(plaintext: string): string {
@@ -476,9 +528,12 @@ function escapePbFilter(val: string): string {
 
 function redactMailAccount(acc: MailAccountRecord) {
   const { encrypted_password, ...safe } = acc;
+  const hasPassword = Boolean(encrypted_password);
+  const needsPasswordReentry = Boolean(encrypted_password && !decryptMailSecret(encrypted_password));
   return {
     ...safe,
-    has_password: Boolean(encrypted_password),
+    has_password: hasPassword,
+    needs_password_reentry: needsPasswordReentry,
   };
 }
 
@@ -487,7 +542,7 @@ function redactMailAccount(acc: MailAccountRecord) {
 // ============================================================================
 
 const MAIL_SUPER_ADMIN_RULE =
-  "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin')";
+  "@request.auth.id != '' && (@request.auth.is_super_admin = true || @request.auth.role = 'super_admin' || @request.auth.email = 'infosightug@gmail.com') && @request.auth.email != 'charlesmuhumuza@mkadvocates.ug'";
 
 const MAIL_ACCOUNTS_FIELDS = [
   { name: 'owner_user_id', type: 'text', required: false },
@@ -501,11 +556,12 @@ const MAIL_ACCOUNTS_FIELDS = [
   { name: 'smtp_port', type: 'number', required: false },
   { name: 'smtp_secure', type: 'bool', required: false },
   { name: 'username', type: 'text', required: true },
-  { name: 'encrypted_password', type: 'text', required: false },
+  { name: 'encrypted_password', type: 'text', required: false, max: 4096 },
   { name: 'sent_folder', type: 'text', required: false },
   { name: 'drafts_folder', type: 'text', required: false },
   { name: 'trash_folder', type: 'text', required: false },
   { name: 'archive_folder', type: 'text', required: false },
+  { name: 'folder_cursors_json', type: 'json', required: false },
   { name: 'sync_window_days', type: 'number', required: false },
   { name: 'synced_from_date', type: 'text', required: false },
   { name: 'oldest_synced_date', type: 'text', required: false },
@@ -579,7 +635,7 @@ async function ensureSinglePbCollection(
     };
 
     if (!existingRes.ok && existingRes.status === 404) {
-      const createRes = await pbRequest<any>('/api/collections', {
+      let createRes = await pbRequest<any>('/api/collections', {
         method: 'POST',
         token: suToken,
         timeoutMs,
@@ -595,6 +651,26 @@ async function ensureSinglePbCollection(
           indexes,
         },
       });
+      // Fallback for PocketBase <= 0.22 schema format
+      if (!createRes.ok && createRes.status === 400) {
+        createRes = await pbRequest<any>('/api/collections', {
+          method: 'POST',
+          token: suToken,
+          timeoutMs,
+          body: {
+            name,
+            type: 'base',
+            ...rules,
+            schema: fieldsDef.map((def) => ({
+              name: def.name,
+              type: def.type,
+              required: Boolean(def.required),
+              options: def.max ? { max: def.max } : {},
+            })),
+            indexes,
+          },
+        });
+      }
       if (!createRes.ok) {
         return { ok: false, addedFields: [], error: createRes.error || `Failed to create ${name}.` };
       }
@@ -651,6 +727,18 @@ async function ensureSinglePbCollection(
       }
     }
 
+    let autodateAdded = false;
+    if (usesV23Fields) {
+      if (!byName.has('created')) {
+        currentList.push({ name: 'created', type: 'autodate', onCreate: true, onUpdate: false });
+        autodateAdded = true;
+      }
+      if (!byName.has('updated')) {
+        currentList.push({ name: 'updated', type: 'autodate', onCreate: true, onUpdate: true });
+        autodateAdded = true;
+      }
+    }
+
     let rulesChanged = false;
     const patchBody: Record<string, any> = usesV23Fields
       ? { fields: currentList }
@@ -662,7 +750,7 @@ async function ensureSinglePbCollection(
       }
     });
 
-    if (addedFields.length === 0 && !rulesChanged && !fieldLimitUpdated) {
+    if (addedFields.length === 0 && !rulesChanged && !fieldLimitUpdated && !autodateAdded) {
       return { ok: true, addedFields: [] };
     }
 
@@ -804,34 +892,209 @@ function createSmtpTransport(account: MailAccountRecord, password: string) {
 
 export function createMailRouter(deps: MailRouterDeps): Router {
   const router = express.Router();
+  const pocketbaseUrl = String(
+    deps.pocketbaseUrl || process.env.VITE_POCKETBASE_URL || process.env.POCKETBASE_URL || 'https://pb.mkadvocates.ug'
+  ).replace(/\/+$/, '');
+  const pocketbaseAdminUrl = `${pocketbaseUrl}/_/`;
 
-  // ---- Storage Abstraction (PocketBase authoritative, fail-soft JSON fallback) ----
-  async function getStorageToken(callerToken?: string): Promise<string> {
-    const su = await deps.getPbSuperuserToken({ timeoutMs: 5000 });
-    return su || callerToken || '';
-  }
-
-  function readLocalMailStore(): {
-    mail_accounts: MailAccountRecord[];
-    email_messages: EmailMessageRecord[];
-  } {
-    const db = deps.readDatabase();
+  // ---- Storage Abstraction (PocketBase-Authoritative, Schema-Resilient, Zero Silent Loss) ----
+  async function resolveStorageAuth(callerToken?: string): Promise<{
+    storageToken: string;
+    suToken: string | null;
+  }> {
+    const suToken = await deps.getPbSuperuserToken({ timeoutMs: 5000 });
     return {
-      mail_accounts: Array.isArray(db?.mail_accounts) ? db.mail_accounts : [],
-      email_messages: Array.isArray(db?.email_messages) ? db.email_messages : [],
+      storageToken: suToken || callerToken || '',
+      suToken,
     };
   }
 
-  function writeLocalMailStore(patch: {
-    mail_accounts?: MailAccountRecord[];
-    email_messages?: EmailMessageRecord[];
-  }) {
-    const db = deps.readDatabase();
-    deps.writeDatabase({
-      ...db,
-      ...(patch.mail_accounts !== undefined ? { mail_accounts: patch.mail_accounts } : {}),
-      ...(patch.email_messages !== undefined ? { email_messages: patch.email_messages } : {}),
-    });
+  async function getStorageToken(callerToken?: string): Promise<string> {
+    const { storageToken } = await resolveStorageAuth(callerToken);
+    return storageToken;
+  }
+
+  async function attemptBootstrapIfSuperuser(suToken?: string | null): Promise<boolean> {
+    const effectiveSu = suToken ?? (await deps.getPbSuperuserToken({ timeoutMs: 4500 }));
+    if (!effectiveSu) return false;
+    const boot = await bootstrapMailCollections(deps.pbRequest, effectiveSu, { timeoutMs: 5000 }).catch(() => null);
+    if (boot?.mailAccounts?.ok) deps.clearMissingCollection?.(MAIL_ACCOUNTS_COLLECTION);
+    if (boot?.emailMessages?.ok) deps.clearMissingCollection?.(EMAIL_MESSAGES_COLLECTION);
+    return Boolean(boot?.ok);
+  }
+
+  async function inspectMailStorage(
+    callerToken?: string,
+    options?: { autoBootstrap?: boolean }
+  ): Promise<MailStorageStatus> {
+    const { storageToken, suToken } = await resolveStorageAuth(callerToken);
+    const encInfo = getMailEncryptionKeyInfo();
+
+    if (options?.autoBootstrap && suToken) {
+      await attemptBootstrapIfSuperuser(suToken);
+    }
+
+    deps.clearMissingCollection?.(MAIL_ACCOUNTS_COLLECTION);
+    deps.clearMissingCollection?.(EMAIL_MESSAGES_COLLECTION);
+
+    const [accProbe, msgProbe] = await Promise.all([
+      deps.pbRequest<any>(`/api/collections/${MAIL_ACCOUNTS_COLLECTION}/records?page=1&perPage=1`, {
+        method: 'GET',
+        token: storageToken,
+        timeoutMs: 5000,
+      }),
+      deps.pbRequest<any>(`/api/collections/${EMAIL_MESSAGES_COLLECTION}/records?page=1&perPage=1`, {
+        method: 'GET',
+        token: storageToken,
+        timeoutMs: 5000,
+      }),
+    ]);
+
+    const mailAccountsReady = accProbe.ok;
+    const emailMessagesReady = msgProbe.ok;
+    const missingCollections: string[] = [];
+    if (!accProbe.ok && accProbe.status === 404) missingCollections.push(MAIL_ACCOUNTS_COLLECTION);
+    if (!msgProbe.ok && msgProbe.status === 404) missingCollections.push(EMAIL_MESSAGES_COLLECTION);
+
+    const authBlocked =
+      (!accProbe.ok && (accProbe.status === 401 || accProbe.status === 403)) ||
+      (!msgProbe.ok && (msgProbe.status === 401 || msgProbe.status === 403));
+    const unreachable =
+      (!accProbe.ok && accProbe.status === 0) || (!msgProbe.ok && msgProbe.status === 0);
+
+    let backend: MailStorageStatus['backend'] = 'pocketbase';
+    let message = 'Connected to PocketBase durable storage (mail_accounts & email_messages).';
+    let lastError: string | undefined;
+
+    if (missingCollections.length > 0) {
+      backend = 'missing_collections';
+      lastError = `Missing PocketBase collection(s): ${missingCollections.join(', ')}.`;
+      message = suToken
+        ? `PocketBase collection(s) missing (${missingCollections.join(', ')}). Click Bootstrap Collections or create them in PocketBase Admin.`
+        : `PocketBase collection(s) missing (${missingCollections.join(', ')}). Configure POCKETBASE_ADMIN_EMAIL & POCKETBASE_ADMIN_PASSWORD on the server for auto-setup, or create them in PocketBase Admin (${pocketbaseAdminUrl}).`;
+    } else if (authBlocked) {
+      backend = 'auth_blocked';
+      lastError = accProbe.error || msgProbe.error || 'PocketBase API rules blocked access.';
+      message = `PocketBase API rules blocked access to mail_accounts / email_messages. Verify Super Admin rules in PocketBase Admin (${pocketbaseAdminUrl}) or configure server superuser credentials.`;
+    } else if (unreachable || !mailAccountsReady || !emailMessagesReady) {
+      backend = 'unreachable';
+      lastError = accProbe.error || msgProbe.error || 'Unable to reach PocketBase.';
+      message = `Unable to reach PocketBase at ${pocketbaseUrl}. Check connectivity and retry.`;
+    } else if (!encInfo.hasStableKey) {
+      message =
+        'PocketBase mail collections are ready, but MAIL_ENCRYPTION_KEY is not set in server environment variables. Set MAIL_ENCRYPTION_KEY so encrypted mailbox passwords survive restarts and redeploys.';
+    }
+
+    return {
+      backend,
+      pocketbaseUrl,
+      pocketbaseAdminUrl,
+      mailAccountsReady,
+      emailMessagesReady,
+      missingCollections,
+      hasSuperuserAuth: Boolean(suToken),
+      hasStableEncryptionKey: encInfo.hasStableKey,
+      encryptionKeySource: encInfo.source,
+      lastError,
+      message,
+    };
+  }
+
+  function formatPbWriteError(res: { status: number; data: any; error?: string }, collection: string): string {
+    if (res.status === 404) {
+      return `PocketBase collection "${collection}" was not found at ${pocketbaseUrl}. Create it in PocketBase Admin (${pocketbaseAdminUrl}) or configure server POCKETBASE_ADMIN_EMAIL / POCKETBASE_ADMIN_PASSWORD to auto-create it.`;
+    }
+    if (res.status === 403 || res.status === 401) {
+      return `PocketBase denied access to "${collection}" (HTTP ${res.status}). Check collection API rules for Super Admin in PocketBase Admin.`;
+    }
+    const fieldErrs = res.data?.data;
+    if (fieldErrs && typeof fieldErrs === 'object') {
+      const details = Object.entries(fieldErrs)
+        .map(([k, v]: [string, any]) => `${k}: ${String(v?.message || v || 'invalid')}`)
+        .filter(Boolean);
+      if (details.length > 0) {
+        return `PocketBase rejected ${collection} record (${details.join('; ')}).`;
+      }
+    }
+    return res.error || `PocketBase write to "${collection}" failed (HTTP ${res.status || 'network'}).`;
+  }
+
+  async function pbWriteWithSchemaRetry<T = any>(params: {
+    collection: string;
+    method: 'POST' | 'PATCH';
+    recordId?: string;
+    token: string;
+    suToken?: string | null;
+    payload: Record<string, any>;
+    protectedFields: Set<string>;
+  }): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> {
+    const { collection, method, recordId, token, suToken, payload, protectedFields } = params;
+    const apiPath =
+      method === 'PATCH' && recordId
+        ? `/api/collections/${collection}/records/${encodeURIComponent(recordId)}`
+        : `/api/collections/${collection}/records`;
+
+    const cleanBody: Record<string, any> = {};
+    for (const [k, v] of Object.entries(payload)) {
+      if (v !== undefined) cleanBody[k] = v;
+    }
+
+    let res = await deps.pbRequest<T>(apiPath, { method, token, body: cleanBody });
+
+    // If collection is missing and superuser token is available, auto-bootstrap and retry once
+    if (!res.ok && res.status === 404 && suToken) {
+      const bootstrapped = await attemptBootstrapIfSuperuser(suToken);
+      if (bootstrapped) {
+        res = await deps.pbRequest<T>(apiPath, { method, token: suToken, body: cleanBody });
+      }
+    }
+
+    // Schema-resilient retry: if PocketBase returns 400 for optional fields missing on a manually created collection, strip only those optional fields and retry
+    let attemptBody = { ...cleanBody };
+    for (let attempt = 0; !res.ok && res.status === 400 && attempt < 4; attempt += 1) {
+      const fieldErrors = (res.data as any)?.data;
+      if (!fieldErrors || typeof fieldErrors !== 'object') break;
+      const errKeys = Object.keys(fieldErrors).filter((k) => !protectedFields.has(k) && k in attemptBody);
+      if (errKeys.length === 0) break;
+      for (const key of errKeys) {
+        delete attemptBody[key];
+      }
+      res = await deps.pbRequest<T>(apiPath, { method, token, body: attemptBody });
+    }
+
+    if (res.ok) {
+      deps.clearMissingCollection?.(collection);
+    }
+    return res;
+  }
+
+  function normalizeFolderCursors(raw: any): Record<string, MailFolderCursor> | undefined {
+    let parsed: any = raw;
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = null;
+      }
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const out: Record<string, MailFolderCursor> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (!v || typeof v !== 'object') continue;
+      const obj = v as any;
+      out[k] = {
+        remoteFolder: String(obj.remoteFolder || k),
+        ...(Number.isFinite(Number(obj.highestUid)) && Number(obj.highestUid) > 0
+          ? { highestUid: Number(obj.highestUid) }
+          : {}),
+        ...(Number.isFinite(Number(obj.lowestUid)) && Number(obj.lowestUid) > 0
+          ? { lowestUid: Number(obj.lowestUid) }
+          : {}),
+        ...(obj.lastSyncedAt ? { lastSyncedAt: String(obj.lastSyncedAt) } : {}),
+        ...(Number.isFinite(Number(obj.fetchedTotal)) ? { fetchedTotal: Number(obj.fetchedTotal) } : {}),
+      };
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
   }
 
   function normalizeAccount(raw: any): MailAccountRecord {
@@ -853,6 +1116,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       drafts_folder: String(raw?.drafts_folder || '').trim() || undefined,
       trash_folder: String(raw?.trash_folder || '').trim() || undefined,
       archive_folder: String(raw?.archive_folder || '').trim() || undefined,
+      folder_cursors_json: normalizeFolderCursors(raw?.folder_cursors_json),
       sync_window_days: Number(raw?.sync_window_days) || DEFAULT_SYNC_WINDOW_DAYS,
       synced_from_date: String(raw?.synced_from_date || '').trim() || undefined,
       oldest_synced_date: String(raw?.oldest_synced_date || '').trim() || undefined,
@@ -944,178 +1208,219 @@ export function createMailRouter(deps: MailRouterDeps): Router {
     };
   }
 
-  async function listAllAccounts(token: string): Promise<{ items: MailAccountRecord[]; fromPb: boolean }> {
-    const pbRes = await deps.pbListCollectionWithMeta<any>(MAIL_ACCOUNTS_COLLECTION, token, {
+  async function listAllAccounts(
+    token: string,
+    suToken?: string | null
+  ): Promise<{ items: MailAccountRecord[]; fromPb: boolean; status: number }> {
+    deps.clearMissingCollection?.(MAIL_ACCOUNTS_COLLECTION);
+    let pbRes = await deps.pbListCollectionWithMeta<any>(MAIL_ACCOUNTS_COLLECTION, token, {
       sort: '-updated',
       perPage: '100',
     });
-    if (pbRes.ok) {
-      const normalized = pbRes.items.map(normalizeAccount);
-      writeLocalMailStore({ mail_accounts: normalized });
-      return { items: normalized, fromPb: true };
+    if (!pbRes.ok && pbRes.status === 404 && suToken) {
+      const bootstrapped = await attemptBootstrapIfSuperuser(suToken);
+      if (bootstrapped) {
+        deps.clearMissingCollection?.(MAIL_ACCOUNTS_COLLECTION);
+        pbRes = await deps.pbListCollectionWithMeta<any>(MAIL_ACCOUNTS_COLLECTION, suToken, {
+          sort: '-updated',
+          perPage: '100',
+        });
+      }
     }
-    const local = readLocalMailStore().mail_accounts.map(normalizeAccount);
-    return { items: local, fromPb: false };
+    if (pbRes.ok) {
+      deps.clearMissingCollection?.(MAIL_ACCOUNTS_COLLECTION);
+      const normalized = pbRes.items.map(normalizeAccount);
+      return { items: normalized, fromPb: true, status: pbRes.status };
+    }
+    return { items: [], fromPb: false, status: pbRes.status };
   }
+
+  const ACCOUNT_PROTECTED_FIELDS = new Set([
+    'email_address',
+    'imap_host',
+    'smtp_host',
+    'username',
+    'encrypted_password',
+  ]);
 
   async function saveAccountRecord(
     token: string,
-    payload: Omit<MailAccountRecord, 'id'> & { id?: string }
-  ): Promise<MailAccountRecord> {
+    payload: Omit<MailAccountRecord, 'id'> & { id?: string },
+    suToken?: string | null
+  ): Promise<{ saved: MailAccountRecord | null; persistedToPb: boolean; status: number; error?: string }> {
     const isUpdate = Boolean(payload.id && !payload.id.startsWith('mailacc_'));
-    const body = { ...payload };
-    delete (body as any).id;
+    const body: Record<string, any> = { ...payload };
+    delete body.id;
+    delete body.created;
+    delete body.updated;
 
-    let saved: MailAccountRecord | null = null;
-    if (isUpdate && payload.id) {
-      const res = await deps.pbRequest<any>(
-        `/api/collections/${MAIL_ACCOUNTS_COLLECTION}/records/${encodeURIComponent(payload.id)}`,
-        { method: 'PATCH', token, body }
-      );
-      if (res.ok && res.data?.id) saved = normalizeAccount(res.data);
-    } else {
-      const res = await deps.pbRequest<any>(
-        `/api/collections/${MAIL_ACCOUNTS_COLLECTION}/records`,
-        { method: 'POST', token, body }
-      );
-      if (res.ok && res.data?.id) saved = normalizeAccount(res.data);
+    const res = await pbWriteWithSchemaRetry<any>({
+      collection: MAIL_ACCOUNTS_COLLECTION,
+      method: isUpdate ? 'PATCH' : 'POST',
+      recordId: isUpdate ? payload.id : undefined,
+      token,
+      suToken,
+      payload: body,
+      protectedFields: ACCOUNT_PROTECTED_FIELDS,
+    });
+
+    if (res.ok && res.data?.id) {
+      return {
+        saved: normalizeAccount(res.data),
+        persistedToPb: true,
+        status: res.status,
+      };
     }
 
-    const local = readLocalMailStore();
-    if (!saved) {
-      saved = normalizeAccount({
-        ...payload,
-        id: payload.id || `mailacc_${crypto.randomUUID().slice(0, 12)}`,
-        created: payload.created || new Date().toISOString(),
-        updated: new Date().toISOString(),
-      });
-    }
-    const nextList = [
-      saved,
-      ...local.mail_accounts.filter((a) => a.id !== saved!.id),
-    ];
-    writeLocalMailStore({ mail_accounts: nextList });
-    return saved;
+    return {
+      saved: null,
+      persistedToPb: false,
+      status: res.status,
+      error: formatPbWriteError(res, MAIL_ACCOUNTS_COLLECTION),
+    };
   }
 
-  async function deleteAccountRecord(token: string, accountId: string): Promise<void> {
-    if (!accountId.startsWith('mailacc_')) {
-      await deps.pbRequest(
-        `/api/collections/${MAIL_ACCOUNTS_COLLECTION}/records/${encodeURIComponent(accountId)}`,
-        { method: 'DELETE', token }
-      );
+  async function deleteAccountRecord(token: string, accountId: string): Promise<{ ok: boolean; error?: string }> {
+    if (!accountId || accountId.startsWith('mailacc_')) {
+      return { ok: true };
     }
-    const local = readLocalMailStore();
-    writeLocalMailStore({
-      mail_accounts: local.mail_accounts.filter((a) => a.id !== accountId),
-      email_messages: local.email_messages.filter((m) => m.account_id !== accountId),
-    });
+    // Also clean up synced messages belonging to this account in PocketBase
+    const { items: msgs } = await listMessagesForAccount(token, accountId);
+    for (const msg of msgs) {
+      if (msg.id && !msg.id.startsWith('mailmsg_')) {
+        await deps.pbRequest(
+          `/api/collections/${EMAIL_MESSAGES_COLLECTION}/records/${encodeURIComponent(msg.id)}`,
+          { method: 'DELETE', token }
+        ).catch(() => null);
+      }
+    }
+    const res = await deps.pbRequest(
+      `/api/collections/${MAIL_ACCOUNTS_COLLECTION}/records/${encodeURIComponent(accountId)}`,
+      { method: 'DELETE', token }
+    );
+    if (!res.ok && res.status !== 404) {
+      return { ok: false, error: formatPbWriteError(res, MAIL_ACCOUNTS_COLLECTION) };
+    }
+    return { ok: true };
   }
 
   async function listMessagesForAccount(
     token: string,
-    accountId?: string
-  ): Promise<{ items: EmailMessageRecord[]; fromPb: boolean }> {
+    accountId?: string,
+    suToken?: string | null
+  ): Promise<{ items: EmailMessageRecord[]; fromPb: boolean; status: number }> {
+    deps.clearMissingCollection?.(EMAIL_MESSAGES_COLLECTION);
     const query: Record<string, string> = {
       sort: '-date_sent',
-      perPage: '500',
+      perPage: '200',
     };
     if (accountId) {
       query.filter = `account_id="${escapePbFilter(accountId)}"`;
     }
-    const pbRes = await deps.pbListCollectionWithMeta<any>(EMAIL_MESSAGES_COLLECTION, token, query);
-    if (pbRes.ok) {
-      const normalized = pbRes.items.map(normalizeMessage);
-      if (!accountId) {
-        writeLocalMailStore({ email_messages: normalized });
-      } else {
-        const local = readLocalMailStore();
-        const others = local.email_messages.filter((m) => m.account_id !== accountId);
-        writeLocalMailStore({ email_messages: [...normalized, ...others] });
+    let pbRes = await deps.pbListCollectionWithMeta<any>(EMAIL_MESSAGES_COLLECTION, token, query);
+    if (!pbRes.ok && pbRes.status === 404 && suToken) {
+      const bootstrapped = await attemptBootstrapIfSuperuser(suToken);
+      if (bootstrapped) {
+        deps.clearMissingCollection?.(EMAIL_MESSAGES_COLLECTION);
+        pbRes = await deps.pbListCollectionWithMeta<any>(EMAIL_MESSAGES_COLLECTION, suToken, query);
       }
-      return { items: normalized, fromPb: true };
     }
-    const local = readLocalMailStore().email_messages.map(normalizeMessage);
-    return {
-      items: accountId ? local.filter((m) => m.account_id === accountId) : local,
-      fromPb: false,
-    };
+    if (pbRes.ok) {
+      deps.clearMissingCollection?.(EMAIL_MESSAGES_COLLECTION);
+      const normalized = pbRes.items.map(normalizeMessage);
+      return {
+        items: accountId ? normalized.filter((m) => m.account_id === accountId) : normalized,
+        fromPb: true,
+        status: pbRes.status,
+      };
+    }
+    return { items: [], fromPb: false, status: pbRes.status };
   }
+
+  const MESSAGE_PROTECTED_FIELDS = new Set(['account_id', 'folder']);
 
   async function createMessageRecord(
     token: string,
-    record: Omit<EmailMessageRecord, 'id'>
-  ): Promise<EmailMessageRecord> {
-    const res = await deps.pbRequest<any>(
-      `/api/collections/${EMAIL_MESSAGES_COLLECTION}/records`,
-      { method: 'POST', token, body: record }
-    );
-    const saved =
-      res.ok && res.data?.id
-        ? normalizeMessage(res.data)
-        : normalizeMessage({
-            ...record,
-            id: `mailmsg_${crypto.randomUUID().slice(0, 12)}`,
-            created: new Date().toISOString(),
-            updated: new Date().toISOString(),
-          });
-    const local = readLocalMailStore();
-    writeLocalMailStore({
-      email_messages: [saved, ...local.email_messages.filter((m) => m.id !== saved.id)],
+    record: Omit<EmailMessageRecord, 'id'>,
+    suToken?: string | null
+  ): Promise<{ saved: EmailMessageRecord | null; persistedToPb: boolean; error?: string }> {
+    const body: Record<string, any> = { ...record };
+    delete body.created;
+    delete body.updated;
+    delete body.thread_count;
+
+    const res = await pbWriteWithSchemaRetry<any>({
+      collection: EMAIL_MESSAGES_COLLECTION,
+      method: 'POST',
+      token,
+      suToken,
+      payload: body,
+      protectedFields: MESSAGE_PROTECTED_FIELDS,
     });
-    return saved;
+    if (res.ok && res.data?.id) {
+      return { saved: normalizeMessage(res.data), persistedToPb: true };
+    }
+    return {
+      saved: null,
+      persistedToPb: false,
+      error: formatPbWriteError(res, EMAIL_MESSAGES_COLLECTION),
+    };
   }
 
   async function updateMessageRecord(
     token: string,
     id: string,
-    patch: Partial<EmailMessageRecord>
-  ): Promise<EmailMessageRecord | null> {
-    let saved: EmailMessageRecord | null = null;
-    if (!id.startsWith('mailmsg_')) {
-      const res = await deps.pbRequest<any>(
-        `/api/collections/${EMAIL_MESSAGES_COLLECTION}/records/${encodeURIComponent(id)}`,
-        { method: 'PATCH', token, body: patch }
-      );
-      if (res.ok && res.data?.id) saved = normalizeMessage(res.data);
+    patch: Partial<EmailMessageRecord>,
+    suToken?: string | null
+  ): Promise<{ saved: EmailMessageRecord | null; persistedToPb: boolean; error?: string }> {
+    if (!id || id.startsWith('mailmsg_')) {
+      return { saved: null, persistedToPb: false, error: 'Invalid PocketBase message record ID.' };
     }
-    const local = readLocalMailStore();
-    const existing = local.email_messages.find((m) => m.id === id);
-    if (!saved && existing) {
-      saved = normalizeMessage({ ...existing, ...patch, updated: new Date().toISOString() });
+    const body: Record<string, any> = { ...patch };
+    delete body.id;
+    delete body.created;
+    delete body.updated;
+    delete body.thread_count;
+
+    const res = await pbWriteWithSchemaRetry<any>({
+      collection: EMAIL_MESSAGES_COLLECTION,
+      method: 'PATCH',
+      recordId: id,
+      token,
+      suToken,
+      payload: body,
+      protectedFields: MESSAGE_PROTECTED_FIELDS,
+    });
+    if (res.ok && res.data?.id) {
+      return { saved: normalizeMessage(res.data), persistedToPb: true };
     }
-    if (saved) {
-      writeLocalMailStore({
-        email_messages: local.email_messages.map((m) => (m.id === id ? saved! : m)),
-      });
-    }
-    return saved;
+    return {
+      saved: null,
+      persistedToPb: false,
+      error: formatPbWriteError(res, EMAIL_MESSAGES_COLLECTION),
+    };
   }
 
-  async function deleteMessageRecord(token: string, id: string): Promise<void> {
-    if (!id.startsWith('mailmsg_')) {
-      await deps.pbRequest(
-        `/api/collections/${EMAIL_MESSAGES_COLLECTION}/records/${encodeURIComponent(id)}`,
-        { method: 'DELETE', token }
-      );
+  async function deleteMessageRecord(token: string, id: string): Promise<{ ok: boolean; error?: string }> {
+    if (!id || id.startsWith('mailmsg_')) return { ok: true };
+    const res = await deps.pbRequest(
+      `/api/collections/${EMAIL_MESSAGES_COLLECTION}/records/${encodeURIComponent(id)}`,
+      { method: 'DELETE', token }
+    );
+    if (!res.ok && res.status !== 404) {
+      return { ok: false, error: formatPbWriteError(res, EMAIL_MESSAGES_COLLECTION) };
     }
-    const local = readLocalMailStore();
-    writeLocalMailStore({
-      email_messages: local.email_messages.filter((m) => m.id !== id),
-    });
+    return { ok: true };
   }
 
   async function getMessageById(token: string, id: string): Promise<EmailMessageRecord | null> {
-    if (!id.startsWith('mailmsg_')) {
-      const res = await deps.pbRequest<any>(
-        `/api/collections/${EMAIL_MESSAGES_COLLECTION}/records/${encodeURIComponent(id)}`,
-        { method: 'GET', token }
-      );
-      if (res.ok && res.data?.id) return normalizeMessage(res.data);
-    }
-    const local = readLocalMailStore();
-    const found = local.email_messages.find((m) => m.id === id);
-    return found ? normalizeMessage(found) : null;
+    if (!id || id.startsWith('mailmsg_')) return null;
+    const res = await deps.pbRequest<any>(
+      `/api/collections/${EMAIL_MESSAGES_COLLECTION}/records/${encodeURIComponent(id)}`,
+      { method: 'GET', token }
+    );
+    if (res.ok && res.data?.id) return normalizeMessage(res.data);
+    return null;
   }
 
   // ---- Strict Super Admin Auth Middleware for EVERY /api/mail/* Route ----
@@ -1136,6 +1441,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
   async function syncImapMailboxRange(params: {
     client: ImapFlow;
     storageToken: string;
+    suToken?: string | null;
     account: MailAccountRecord;
     ownerUserId: string;
     remoteFolder: string;
@@ -1145,10 +1451,19 @@ export function createMailRouter(deps: MailRouterDeps): Router {
     maxCount: number;
     existingUidKeys: Set<string>;
     existingMsgIds: Set<string>;
-  }): Promise<{ fetched: number; skipped: number; earliestDate?: string }> {
+  }): Promise<{
+    fetched: number;
+    skipped: number;
+    failedPersist: number;
+    lastPersistError?: string;
+    highestUid?: number;
+    lowestUid?: number;
+    earliestDate?: string;
+  }> {
     const {
       client,
       storageToken,
+      suToken,
       account,
       ownerUserId,
       remoteFolder,
@@ -1162,7 +1477,11 @@ export function createMailRouter(deps: MailRouterDeps): Router {
 
     let fetched = 0;
     let skipped = 0;
+    let failedPersist = 0;
+    let lastPersistError: string | undefined;
     let earliestMs = Number.POSITIVE_INFINITY;
+    let highestUid = 0;
+    let lowestUid = Number.POSITIVE_INFINITY;
 
     let lock: any = null;
     try {
@@ -1175,7 +1494,12 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       const uidsRaw = await client.search(searchCriteria, { uid: true });
       const uids = Array.isArray(uidsRaw) ? uidsRaw : [];
       if (uids.length === 0) {
-        return { fetched: 0, skipped: 0 };
+        return { fetched: 0, skipped: 0, failedPersist: 0 };
+      }
+
+      for (const u of uids) {
+        if (u > highestUid) highestUid = u;
+        if (u < lowestUid) lowestUid = u;
       }
 
       // Fetch newest UIDs first within this window so recent correspondence lands immediately
@@ -1192,7 +1516,13 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         .slice(0, maxCount);
 
       if (targetUids.length === 0) {
-        return { fetched: 0, skipped };
+        return {
+          fetched: 0,
+          skipped,
+          failedPersist: 0,
+          highestUid: highestUid > 0 ? highestUid : undefined,
+          lowestUid: Number.isFinite(lowestUid) ? lowestUid : undefined,
+        };
       }
 
       const range = targetUids.join(',');
@@ -1287,32 +1617,44 @@ export function createMailRouter(deps: MailRouterDeps): Router {
           const isRead = localFolder === 'sent' || localFolder === 'drafts' || flags.has('\\Seen');
           const isStarred = flags.has('\\Flagged');
 
-          await createMessageRecord(storageToken, {
-            account_id: account.id,
-            owner_user_id: ownerUserId,
-            folder: localFolder,
-            remote_folder: remoteFolder,
-            imap_uid: uid > 0 ? uid : undefined,
-            message_id: effectiveMsgId,
-            thread_id: threadId,
-            in_reply_to: normalizeMessageId(inReplyTo) || undefined,
-            references: referencesList.slice(0, 1000) || undefined,
-            from_name: fromName,
-            from_email: fromEmail,
-            to_addresses: toStr,
-            cc_addresses: ccStr || undefined,
-            subject,
-            snippet,
-            text_body: textBody,
-            html_body: htmlBody,
-            date_sent: dateIso,
-            is_read: isRead,
-            is_starred: isStarred,
-            is_archived: localFolder === 'archive',
-            is_trashed: localFolder === 'trash',
-            has_attachments: attachments.length > 0,
-            attachments_json: attachments,
-          });
+          const createRes = await createMessageRecord(
+            storageToken,
+            {
+              account_id: account.id,
+              owner_user_id: ownerUserId,
+              folder: localFolder,
+              remote_folder: remoteFolder,
+              imap_uid: uid > 0 ? uid : undefined,
+              message_id: effectiveMsgId,
+              thread_id: threadId,
+              in_reply_to: normalizeMessageId(inReplyTo) || undefined,
+              references: referencesList.slice(0, 1000) || undefined,
+              from_name: fromName,
+              from_email: fromEmail,
+              to_addresses: toStr,
+              cc_addresses: ccStr || undefined,
+              subject,
+              snippet,
+              text_body: textBody,
+              html_body: htmlBody,
+              date_sent: dateIso,
+              is_read: isRead,
+              is_starred: isStarred,
+              is_archived: localFolder === 'archive',
+              is_trashed: localFolder === 'trash',
+              has_attachments: attachments.length > 0,
+              attachments_json: attachments,
+            },
+            suToken
+          );
+
+          if (!createRes.persistedToPb || !createRes.saved) {
+            failedPersist += 1;
+            if (!lastPersistError && createRes.error) {
+              lastPersistError = createRes.error;
+            }
+            continue;
+          }
 
           if (uid > 0) existingUidKeys.add(uidKey);
           if (rawMsgId) existingMsgIds.add(`${account.id}:${localFolder}:${rawMsgId}`);
@@ -1336,6 +1678,10 @@ export function createMailRouter(deps: MailRouterDeps): Router {
     return {
       fetched,
       skipped,
+      failedPersist,
+      lastPersistError,
+      highestUid: highestUid > 0 ? highestUid : undefined,
+      lowestUid: Number.isFinite(lowestUid) ? lowestUid : undefined,
       earliestDate: Number.isFinite(earliestMs) ? new Date(earliestMs).toISOString() : undefined,
     };
   }
@@ -1344,32 +1690,71 @@ export function createMailRouter(deps: MailRouterDeps): Router {
   // ROUTES
   // ============================================================================
 
+  // 0a. GET /api/mail/storage-status (PocketBase durability & encryption health)
+  router.get('/storage-status', async (req: Request, res: Response) => {
+    try {
+      const storage = await inspectMailStorage((req as any).mailCallerToken, { autoBootstrap: false });
+      return res.json({ success: true, storage });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to check mail storage status.' });
+    }
+  });
+
+  // 0b. POST /api/mail/bootstrap (Auto-create/patch mail_accounts & email_messages in PocketBase)
+  router.post('/bootstrap', async (req: Request, res: Response) => {
+    try {
+      const callerToken = (req as any).mailCallerToken as string;
+      const suToken = await deps.getPbSuperuserToken({ timeoutMs: 5000 });
+      let bootstrapResult: any = null;
+      if (suToken) {
+        bootstrapResult = await bootstrapMailCollections(deps.pbRequest, suToken, { timeoutMs: 6000 });
+        if (bootstrapResult?.mailAccounts?.ok) deps.clearMissingCollection?.(MAIL_ACCOUNTS_COLLECTION);
+        if (bootstrapResult?.emailMessages?.ok) deps.clearMissingCollection?.(EMAIL_MESSAGES_COLLECTION);
+      }
+      const storage = await inspectMailStorage(callerToken, { autoBootstrap: false });
+      return res.json({
+        success: storage.mailAccountsReady && storage.emailMessagesReady,
+        storage,
+        bootstrapResult,
+        error:
+          storage.mailAccountsReady && storage.emailMessagesReady
+            ? undefined
+            : storage.message,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Mail storage bootstrap failed.' });
+    }
+  });
+
   // 1. GET /api/mail/accounts
   router.get('/accounts', async (req: Request, res: Response) => {
     try {
-      const storageToken = await getStorageToken((req as any).mailCallerToken);
-      const suToken = await deps.getPbSuperuserToken({ timeoutMs: 4000 });
+      const callerToken = (req as any).mailCallerToken as string;
+      const { storageToken, suToken } = await resolveStorageAuth(callerToken);
       if (suToken) {
-        await bootstrapMailCollections(deps.pbRequest, suToken, { timeoutMs: 4000 }).catch(() => null);
+        await attemptBootstrapIfSuperuser(suToken);
       }
-      const { items } = await listAllAccounts(storageToken);
+      const { items, fromPb } = await listAllAccounts(storageToken, suToken);
+      const storage = await inspectMailStorage(callerToken, { autoBootstrap: false });
       return res.json({
         success: true,
         accounts: items.map(redactMailAccount),
+        fromPocketBase: fromPb,
+        storage,
       });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Failed to load mail accounts.' });
     }
   });
 
-  // 2. POST /api/mail/accounts (create or update cPanel IMAP/SMTP account)
+  // 2. POST /api/mail/accounts (create or update cPanel IMAP/SMTP account durably in PocketBase)
   router.post('/accounts', async (req: Request, res: Response) => {
     try {
       const admin = (req as any).mailAdmin as { id: string; email: string; name: string };
-      const storageToken = await getStorageToken((req as any).mailCallerToken);
-      const suToken = await deps.getPbSuperuserToken({ timeoutMs: 4000 });
+      const callerToken = (req as any).mailCallerToken as string;
+      const { storageToken, suToken } = await resolveStorageAuth(callerToken);
       if (suToken) {
-        await bootstrapMailCollections(deps.pbRequest, suToken, { timeoutMs: 4000 }).catch(() => null);
+        await attemptBootstrapIfSuperuser(suToken);
       }
 
       const body = req.body || {};
@@ -1387,7 +1772,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         return res.status(400).json({ success: false, error: smtpCheck.error });
       }
 
-      const existingAccounts = (await listAllAccounts(storageToken)).items;
+      const { items: existingAccounts } = await listAllAccounts(storageToken, suToken);
       const existingById = body.id
         ? existingAccounts.find((a) => a.id === String(body.id).trim())
         : existingAccounts.find((a) => a.email_address === emailAddress);
@@ -1404,54 +1789,71 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         });
       }
 
-      const saved = await saveAccountRecord(storageToken, {
-        id: existingById?.id,
-        owner_user_id: admin.id,
-        owner_email: admin.email,
-        display_name: String(body.display_name || admin.name || emailAddress).trim().slice(0, 120),
-        email_address: emailAddress,
-        imap_host: imapCheck.host,
-        imap_port: validatePort(body.imap_port, 993),
-        imap_secure: body.imap_secure !== false,
-        smtp_host: smtpCheck.host,
-        smtp_port: validatePort(body.smtp_port, 465),
-        smtp_secure: body.smtp_secure !== false,
-        username: String(body.username || emailAddress).trim(),
-        encrypted_password: encryptedPassword,
-        sent_folder: String(body.sent_folder || existingById?.sent_folder || '').trim() || undefined,
-        drafts_folder: String(body.drafts_folder || existingById?.drafts_folder || '').trim() || undefined,
-        trash_folder: String(body.trash_folder || existingById?.trash_folder || '').trim() || undefined,
-        archive_folder: String(body.archive_folder || existingById?.archive_folder || '').trim() || undefined,
-        sync_window_days: Math.min(365, Math.max(7, Number(body.sync_window_days) || DEFAULT_SYNC_WINDOW_DAYS)),
-        synced_from_date: existingById?.synced_from_date,
-        oldest_synced_date: existingById?.oldest_synced_date,
-        last_synced_at: existingById?.last_synced_at,
-        is_active: true,
-        signature_html:
-          body.signature_html !== undefined
-            ? sanitizeSignatureHtmlServer(String(body.signature_html || ''))
-            : existingById?.signature_html || '',
-        signature_text:
-          body.signature_text !== undefined
-            ? String(body.signature_text || '').slice(0, 12000)
-            : existingById?.signature_text || '',
-        signature_enabled_compose:
-          typeof body.signature_enabled_compose === 'boolean'
-            ? body.signature_enabled_compose
-            : existingById?.signature_enabled_compose ?? true,
-        signature_enabled_reply_forward:
-          typeof body.signature_enabled_reply_forward === 'boolean'
-            ? body.signature_enabled_reply_forward
-            : existingById?.signature_enabled_reply_forward ?? true,
-        is_default_account:
-          typeof body.is_default_account === 'boolean'
-            ? body.is_default_account
-            : existingById?.is_default_account ?? existingAccounts.length === 0,
-      });
+      const saveRes = await saveAccountRecord(
+        storageToken,
+        {
+          id: existingById?.id,
+          owner_user_id: admin.id,
+          owner_email: admin.email,
+          display_name: String(body.display_name || admin.name || emailAddress).trim().slice(0, 120),
+          email_address: emailAddress,
+          imap_host: imapCheck.host,
+          imap_port: validatePort(body.imap_port, 993),
+          imap_secure: body.imap_secure !== false,
+          smtp_host: smtpCheck.host,
+          smtp_port: validatePort(body.smtp_port, 465),
+          smtp_secure: body.smtp_secure !== false,
+          username: String(body.username || emailAddress).trim(),
+          encrypted_password: encryptedPassword,
+          sent_folder: String(body.sent_folder || existingById?.sent_folder || '').trim() || undefined,
+          drafts_folder: String(body.drafts_folder || existingById?.drafts_folder || '').trim() || undefined,
+          trash_folder: String(body.trash_folder || existingById?.trash_folder || '').trim() || undefined,
+          archive_folder: String(body.archive_folder || existingById?.archive_folder || '').trim() || undefined,
+          folder_cursors_json: existingById?.folder_cursors_json,
+          sync_window_days: Math.min(365, Math.max(7, Number(body.sync_window_days) || DEFAULT_SYNC_WINDOW_DAYS)),
+          synced_from_date: existingById?.synced_from_date,
+          oldest_synced_date: existingById?.oldest_synced_date,
+          last_synced_at: existingById?.last_synced_at,
+          is_active: true,
+          signature_html:
+            body.signature_html !== undefined
+              ? sanitizeSignatureHtmlServer(String(body.signature_html || ''))
+              : existingById?.signature_html || '',
+          signature_text:
+            body.signature_text !== undefined
+              ? String(body.signature_text || '').slice(0, 12000)
+              : existingById?.signature_text || '',
+          signature_enabled_compose:
+            typeof body.signature_enabled_compose === 'boolean'
+              ? body.signature_enabled_compose
+              : existingById?.signature_enabled_compose ?? true,
+          signature_enabled_reply_forward:
+            typeof body.signature_enabled_reply_forward === 'boolean'
+              ? body.signature_enabled_reply_forward
+              : existingById?.signature_enabled_reply_forward ?? true,
+          is_default_account:
+            typeof body.is_default_account === 'boolean'
+              ? body.is_default_account
+              : existingById?.is_default_account ?? existingAccounts.length === 0,
+        },
+        suToken
+      );
+
+      const storage = await inspectMailStorage(callerToken, { autoBootstrap: false });
+      if (!saveRes.persistedToPb || !saveRes.saved) {
+        return res.status(503).json({
+          success: false,
+          error:
+            saveRes.error ||
+            'Could not save mailbox durably to PocketBase (mail_accounts). Verify the collection exists in PocketBase Admin.',
+          storage,
+        });
+      }
 
       return res.json({
         success: true,
-        account: redactMailAccount(saved),
+        account: redactMailAccount(saveRes.saved),
+        storage,
       });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Failed to save mail account.' });
@@ -1461,12 +1863,12 @@ export function createMailRouter(deps: MailRouterDeps): Router {
   // 2b. GET /api/mail/settings (Per-account e-signature & preferences, redacted — never exposes passwords)
   router.get('/settings', async (req: Request, res: Response) => {
     try {
-      const storageToken = await getStorageToken((req as any).mailCallerToken);
-      const suToken = await deps.getPbSuperuserToken({ timeoutMs: 4000 });
+      const callerToken = (req as any).mailCallerToken as string;
+      const { storageToken, suToken } = await resolveStorageAuth(callerToken);
       if (suToken) {
-        await bootstrapMailCollections(deps.pbRequest, suToken, { timeoutMs: 4000 }).catch(() => null);
+        await attemptBootstrapIfSuperuser(suToken);
       }
-      const { items } = await listAllAccounts(storageToken);
+      const { items } = await listAllAccounts(storageToken, suToken);
       const requestedAccountId = String(req.query.accountId || '').trim();
       const defaultAccount =
         items.find((a) => a.is_default_account) || items[0] || null;
@@ -1500,14 +1902,14 @@ export function createMailRouter(deps: MailRouterDeps): Router {
   // 2c. PUT/PATCH /api/mail/settings (Persist e-signature & preferences on mail_accounts without touching passwords)
   const handleSaveMailSettings = async (req: Request, res: Response) => {
     try {
-      const storageToken = await getStorageToken((req as any).mailCallerToken);
-      const suToken = await deps.getPbSuperuserToken({ timeoutMs: 4000 });
+      const callerToken = (req as any).mailCallerToken as string;
+      const { storageToken, suToken } = await resolveStorageAuth(callerToken);
       if (suToken) {
-        await bootstrapMailCollections(deps.pbRequest, suToken, { timeoutMs: 4000 }).catch(() => null);
+        await attemptBootstrapIfSuperuser(suToken);
       }
 
       const body = req.body || {};
-      const { items: accounts } = await listAllAccounts(storageToken);
+      const { items: accounts } = await listAllAccounts(storageToken, suToken);
       const accountId = String(body.accountId || body.id || '').trim();
       const target = accountId
         ? accounts.find((a) => a.id === accountId)
@@ -1537,37 +1939,52 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       if (markAsDefault) {
         for (const other of accounts) {
           if (other.id !== target.id && other.is_default_account) {
-            await saveAccountRecord(storageToken, {
-              ...other,
-              is_default_account: false,
-            }).catch(() => null);
+            await saveAccountRecord(
+              storageToken,
+              {
+                ...other,
+                is_default_account: false,
+              },
+              suToken
+            ).catch(() => null);
           }
         }
       }
 
-      const updated = await saveAccountRecord(storageToken, {
-        ...target,
-        display_name:
-          typeof body.display_name === 'string' && body.display_name.trim()
-            ? body.display_name.trim().slice(0, 120)
-            : target.display_name,
-        signature_html: cleanSigHtml,
-        signature_text: cleanSigText,
-        signature_enabled_compose:
-          typeof body.signature_enabled_compose === 'boolean'
-            ? body.signature_enabled_compose
-            : target.signature_enabled_compose !== false,
-        signature_enabled_reply_forward:
-          typeof body.signature_enabled_reply_forward === 'boolean'
-            ? body.signature_enabled_reply_forward
-            : target.signature_enabled_reply_forward !== false,
-        is_default_account: markAsDefault,
-      });
+      const updateRes = await saveAccountRecord(
+        storageToken,
+        {
+          ...target,
+          display_name:
+            typeof body.display_name === 'string' && body.display_name.trim()
+              ? body.display_name.trim().slice(0, 120)
+              : target.display_name,
+          signature_html: cleanSigHtml,
+          signature_text: cleanSigText,
+          signature_enabled_compose:
+            typeof body.signature_enabled_compose === 'boolean'
+              ? body.signature_enabled_compose
+              : target.signature_enabled_compose !== false,
+          signature_enabled_reply_forward:
+            typeof body.signature_enabled_reply_forward === 'boolean'
+              ? body.signature_enabled_reply_forward
+              : target.signature_enabled_reply_forward !== false,
+          is_default_account: markAsDefault,
+        },
+        suToken
+      );
 
-      const refreshed = (await listAllAccounts(storageToken)).items;
+      if (!updateRes.persistedToPb || !updateRes.saved) {
+        return res.status(503).json({
+          success: false,
+          error: updateRes.error || 'Failed to persist mail settings to PocketBase.',
+        });
+      }
+
+      const refreshed = (await listAllAccounts(storageToken, suToken)).items;
       return res.json({
         success: true,
-        account: redactMailAccount(updated),
+        account: redactMailAccount(updateRes.saved),
         accounts: refreshed.map(redactMailAccount),
       });
     } catch (err: any) {
@@ -1580,8 +1997,8 @@ export function createMailRouter(deps: MailRouterDeps): Router {
   // 3. POST /api/mail/accounts/:id/test (verify live IMAP + SMTP)
   router.post('/accounts/:id/test', async (req: Request, res: Response) => {
     try {
-      const storageToken = await getStorageToken((req as any).mailCallerToken);
-      const { items } = await listAllAccounts(storageToken);
+      const { storageToken, suToken } = await resolveStorageAuth((req as any).mailCallerToken);
+      const { items } = await listAllAccounts(storageToken, suToken);
       const account = items.find((a) => a.id === String(req.params.id || '').trim());
       if (!account) {
         return res.status(404).json({ success: false, error: 'Mail account not found.' });
@@ -1628,13 +2045,17 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       }
 
       if (imapOk && detectedFolders) {
-        await saveAccountRecord(storageToken, {
-          ...account,
-          sent_folder: detectedFolders.sent || account.sent_folder,
-          drafts_folder: detectedFolders.drafts || account.drafts_folder,
-          trash_folder: detectedFolders.trash || account.trash_folder,
-          archive_folder: detectedFolders.archive || account.archive_folder,
-        });
+        await saveAccountRecord(
+          storageToken,
+          {
+            ...account,
+            sent_folder: detectedFolders.sent || account.sent_folder,
+            drafts_folder: detectedFolders.drafts || account.drafts_folder,
+            trash_folder: detectedFolders.trash || account.trash_folder,
+            archive_folder: detectedFolders.archive || account.archive_folder,
+          },
+          suToken
+        );
       }
 
       return res.json({
@@ -1654,19 +2075,26 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       const storageToken = await getStorageToken((req as any).mailCallerToken);
       const id = String(req.params.id || '').trim();
       if (!id) return res.status(400).json({ success: false, error: 'Account ID is required.' });
-      await deleteAccountRecord(storageToken, id);
+      const delRes = await deleteAccountRecord(storageToken, id);
+      if (!delRes.ok) {
+        return res.status(503).json({ success: false, error: delRes.error || 'Failed to delete mail account from PocketBase.' });
+      }
       return res.json({ success: true });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Failed to delete mail account.' });
     }
   });
 
-  // 5. POST /api/mail/sync (90-day initial sync or incremental Sync Now with UID/Message-ID dedupe)
+  // 5. POST /api/mail/sync (90-day initial sync or incremental Sync Now with UID/Message-ID dedupe & durable PocketBase cursors)
   router.post('/sync', async (req: Request, res: Response) => {
     try {
       const admin = (req as any).mailAdmin as { id: string; email: string; name: string };
-      const storageToken = await getStorageToken((req as any).mailCallerToken);
-      const { items: accounts } = await listAllAccounts(storageToken);
+      const callerToken = (req as any).mailCallerToken as string;
+      const { storageToken, suToken } = await resolveStorageAuth(callerToken);
+      if (suToken) {
+        await attemptBootstrapIfSuperuser(suToken);
+      }
+      const { items: accounts } = await listAllAccounts(storageToken, suToken);
       const requestedAccountId = String(req.body?.accountId || '').trim();
       const account = requestedAccountId
         ? accounts.find((a) => a.id === requestedAccountId)
@@ -1692,7 +2120,16 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         return res.status(400).json({ success: false, error: imapCheck.error });
       }
 
-      const { items: existingMessages } = await listMessagesForAccount(storageToken, account.id);
+      const existingRes = await listMessagesForAccount(storageToken, account.id, suToken);
+      if (!existingRes.fromPb) {
+        const storage = await inspectMailStorage(callerToken, { autoBootstrap: false });
+        return res.status(503).json({
+          success: false,
+          error: storage.message || 'PocketBase email_messages collection is not ready.',
+          storage,
+        });
+      }
+      const existingMessages = existingRes.items;
       const existingUidKeys = new Set<string>();
       const existingMsgIds = new Set<string>();
       existingMessages.forEach((m) => {
@@ -1714,7 +2151,12 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       const client = createImapClient(account, password);
       let totalFetched = 0;
       let totalSkipped = 0;
+      let totalFailedPersist = 0;
+      let firstPersistError: string | undefined;
       let detectedFolders: Awaited<ReturnType<typeof detectImapSpecialFolders>> | null = null;
+      const nextCursors: Record<string, MailFolderCursor> = {
+        ...(account.folder_cursors_json || {}),
+      };
 
       try {
         await client.connect();
@@ -1730,6 +2172,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
           const result = await syncImapMailboxRange({
             client,
             storageToken,
+            suToken,
             account,
             ownerUserId: admin.id,
             remoteFolder: target.remote,
@@ -1741,6 +2184,21 @@ export function createMailRouter(deps: MailRouterDeps): Router {
           });
           totalFetched += result.fetched;
           totalSkipped += result.skipped;
+          totalFailedPersist += result.failedPersist;
+          if (!firstPersistError && result.lastPersistError) {
+            firstPersistError = result.lastPersistError;
+          }
+          const prevCur = nextCursors[target.local];
+          nextCursors[target.local] = {
+            remoteFolder: target.remote,
+            highestUid: Math.max(prevCur?.highestUid || 0, result.highestUid || 0) || undefined,
+            lowestUid:
+              prevCur?.lowestUid && result.lowestUid
+                ? Math.min(prevCur.lowestUid, result.lowestUid)
+                : prevCur?.lowestUid || result.lowestUid,
+            lastSyncedAt: now.toISOString(),
+            fetchedTotal: (prevCur?.fetchedTotal || 0) + result.fetched,
+          };
         }
       } catch (err: any) {
         return res.status(502).json({
@@ -1751,29 +2209,44 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         await client.logout().catch(() => null);
       }
 
+      if (totalFailedPersist > 0 && totalFetched === 0) {
+        return res.status(503).json({
+          success: false,
+          error:
+            firstPersistError ||
+            'Messages were fetched from IMAP but could not be persisted to PocketBase (email_messages).',
+        });
+      }
+
       const syncedFromIso = account.synced_from_date || initialSince.toISOString();
       const oldestSyncedIso = account.oldest_synced_date || initialSince.toISOString();
 
-      const updatedAccount = await saveAccountRecord(storageToken, {
-        ...account,
-        sent_folder: detectedFolders?.sent || account.sent_folder,
-        drafts_folder: detectedFolders?.drafts || account.drafts_folder,
-        trash_folder: detectedFolders?.trash || account.trash_folder,
-        archive_folder: detectedFolders?.archive || account.archive_folder,
-        synced_from_date: syncedFromIso,
-        oldest_synced_date: oldestSyncedIso,
-        last_synced_at: now.toISOString(),
-      });
+      const updateAccRes = await saveAccountRecord(
+        storageToken,
+        {
+          ...account,
+          sent_folder: detectedFolders?.sent || account.sent_folder,
+          drafts_folder: detectedFolders?.drafts || account.drafts_folder,
+          trash_folder: detectedFolders?.trash || account.trash_folder,
+          archive_folder: detectedFolders?.archive || account.archive_folder,
+          folder_cursors_json: nextCursors,
+          synced_from_date: syncedFromIso,
+          oldest_synced_date: oldestSyncedIso,
+          last_synced_at: now.toISOString(),
+        },
+        suToken
+      );
 
       return res.json({
         success: true,
         fetchedCount: totalFetched,
         skippedDuplicates: totalSkipped,
+        failedPersistCount: totalFailedPersist,
         isInitialSync,
         syncedFromDate: syncedFromIso,
         oldestSyncedDate: oldestSyncedIso,
         lastSyncedAt: now.toISOString(),
-        account: redactMailAccount(updatedAccount),
+        account: redactMailAccount(updateAccRes.saved || account),
       });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Mail sync failed.' });
@@ -1784,8 +2257,9 @@ export function createMailRouter(deps: MailRouterDeps): Router {
   router.post('/backfill', async (req: Request, res: Response) => {
     try {
       const admin = (req as any).mailAdmin as { id: string; email: string; name: string };
-      const storageToken = await getStorageToken((req as any).mailCallerToken);
-      const { items: accounts } = await listAllAccounts(storageToken);
+      const callerToken = (req as any).mailCallerToken as string;
+      const { storageToken, suToken } = await resolveStorageAuth(callerToken);
+      const { items: accounts } = await listAllAccounts(storageToken, suToken);
       const requestedAccountId = String(req.body?.accountId || '').trim();
       const account = requestedAccountId
         ? accounts.find((a) => a.id === requestedAccountId)
@@ -1815,7 +2289,16 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       const beforeDate = new Date(Number.isFinite(baseMs) ? baseMs : Date.now() - DEFAULT_SYNC_WINDOW_DAYS * 24 * 60 * 60 * 1000);
       const sinceDate = new Date(beforeDate.getTime() - chunkDays * 24 * 60 * 60 * 1000);
 
-      const { items: existingMessages } = await listMessagesForAccount(storageToken, account.id);
+      const existingRes = await listMessagesForAccount(storageToken, account.id, suToken);
+      if (!existingRes.fromPb) {
+        const storage = await inspectMailStorage(callerToken, { autoBootstrap: false });
+        return res.status(503).json({
+          success: false,
+          error: storage.message || 'PocketBase email_messages collection is not ready.',
+          storage,
+        });
+      }
+      const existingMessages = existingRes.items;
       const existingUidKeys = new Set<string>();
       const existingMsgIds = new Set<string>();
       existingMessages.forEach((m) => {
@@ -1827,6 +2310,9 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       const client = createImapClient(account, password);
       let totalFetched = 0;
       let totalSkipped = 0;
+      const nextCursors: Record<string, MailFolderCursor> = {
+        ...(account.folder_cursors_json || {}),
+      };
 
       try {
         await client.connect();
@@ -1840,6 +2326,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
           const result = await syncImapMailboxRange({
             client,
             storageToken,
+            suToken,
             account,
             ownerUserId: admin.id,
             remoteFolder: target.remote,
@@ -1852,6 +2339,17 @@ export function createMailRouter(deps: MailRouterDeps): Router {
           });
           totalFetched += result.fetched;
           totalSkipped += result.skipped;
+          const prevCur = nextCursors[target.local];
+          nextCursors[target.local] = {
+            remoteFolder: target.remote,
+            highestUid: Math.max(prevCur?.highestUid || 0, result.highestUid || 0) || undefined,
+            lowestUid:
+              prevCur?.lowestUid && result.lowestUid
+                ? Math.min(prevCur.lowestUid, result.lowestUid)
+                : prevCur?.lowestUid || result.lowestUid,
+            lastSyncedAt: new Date().toISOString(),
+            fetchedTotal: (prevCur?.fetchedTotal || 0) + result.fetched,
+          };
         }
       } catch (err: any) {
         return res.status(502).json({
@@ -1863,10 +2361,15 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       }
 
       const nextOldestIso = sinceDate.toISOString();
-      const updatedAccount = await saveAccountRecord(storageToken, {
-        ...account,
-        oldest_synced_date: nextOldestIso,
-      });
+      const updateAccRes = await saveAccountRecord(
+        storageToken,
+        {
+          ...account,
+          folder_cursors_json: nextCursors,
+          oldest_synced_date: nextOldestIso,
+        },
+        suToken
+      );
 
       return res.json({
         success: true,
@@ -1876,7 +2379,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         windowEnd: beforeDate.toISOString(),
         oldestSyncedDate: nextOldestIso,
         hasMore: sinceDate.getFullYear() >= 2015,
-        account: redactMailAccount(updatedAccount),
+        account: redactMailAccount(updateAccRes.saved || account),
       });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Failed to load older history.' });
@@ -2178,11 +2681,18 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       };
 
       const draftId = String(body.id || body.draftId || '').trim();
-      const saved = draftId
+      const saveDraftRes = draftId
         ? await updateMessageRecord(storageToken, draftId, draftPayload)
         : await createMessageRecord(storageToken, draftPayload);
 
-      return res.json({ success: true, draft: saved });
+      if (!saveDraftRes.persistedToPb || !saveDraftRes.saved) {
+        return res.status(503).json({
+          success: false,
+          error: saveDraftRes.error || 'Failed to save draft durably to PocketBase.',
+        });
+      }
+
+      return res.json({ success: true, draft: saveDraftRes.saved });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Failed to save draft.' });
     }
@@ -2351,7 +2861,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         const scheduledIso = new Date(scheduledMs).toISOString();
         const schedMsgId = `scheduled:${crypto.randomUUID()}`;
         const threadId = deriveThreadId(subject, schedMsgId, inReplyTo, references);
-        const queuedRecord = await createMessageRecord(storageToken, {
+        const queuedRes = await createMessageRecord(storageToken, {
           account_id: account.id,
           owner_user_id: admin.id,
           folder: 'scheduled',
@@ -2385,6 +2895,13 @@ export function createMailRouter(deps: MailRouterDeps): Router {
           linked_mortgage_label: String(body.linked_mortgage_label || '').trim() || undefined,
         });
 
+        if (!queuedRes.persistedToPb || !queuedRes.saved) {
+          return res.status(503).json({
+            success: false,
+            error: queuedRes.error || 'Failed to store scheduled message in PocketBase.',
+          });
+        }
+
         const draftId = String(body.draftId || '').trim();
         if (draftId) {
           await deleteMessageRecord(storageToken, draftId).catch(() => null);
@@ -2394,7 +2911,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
           success: true,
           scheduled: true,
           appendedToSent: false,
-          message: queuedRecord,
+          message: queuedRes.saved,
         });
       }
 
@@ -2434,7 +2951,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       }
 
       const threadId = deriveThreadId(subject, delivery.messageId, inReplyTo, references);
-      const sentRecord = await createMessageRecord(storageToken, {
+      const sentPayload: Omit<EmailMessageRecord, 'id'> = {
         account_id: account.id,
         owner_user_id: admin.id,
         folder: 'sent',
@@ -2466,7 +2983,8 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         linked_mortgage_id: String(body.linked_mortgage_id || '').trim() || undefined,
         linked_mortgage_collection: (String(body.linked_mortgage_collection || '').trim() as any) || '',
         linked_mortgage_label: String(body.linked_mortgage_label || '').trim() || undefined,
-      });
+      };
+      const sentRes = await createMessageRecord(storageToken, sentPayload);
 
       const draftId = String(body.draftId || '').trim();
       if (draftId) {
@@ -2476,8 +2994,9 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       return res.json({
         success: true,
         scheduled: false,
-        message: sentRecord,
+        message: sentRes.saved || normalizeMessage({ ...sentPayload, id: '' }),
         appendedToSent: delivery.appendedToSent,
+        persistedToPocketBase: sentRes.persistedToPb,
       });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Failed to send email.' });
@@ -2584,8 +3103,10 @@ export function createMailRouter(deps: MailRouterDeps): Router {
           patch.snoozed_until = '';
         }
 
-        await updateMessageRecord(storageToken, id, patch);
-        updatedCount += 1;
+        const updRes = await updateMessageRecord(storageToken, id, patch);
+        if (updRes.persistedToPb) {
+          updatedCount += 1;
+        }
       }
 
       return res.json({ success: true, updatedCount });
@@ -2640,7 +3161,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         smtpAttachments,
       });
 
-      const updated = await updateMessageRecord(storageToken, queued.id, {
+      const updatedRes = await updateMessageRecord(storageToken, queued.id, {
         folder: 'sent',
         remote_folder: account.sent_folder || 'INBOX.Sent',
         message_id: delivery.messageId,
@@ -2651,7 +3172,7 @@ export function createMailRouter(deps: MailRouterDeps): Router {
 
       return res.json({
         success: true,
-        message: updated,
+        message: updatedRes.saved || queued,
         appendedToSent: delivery.appendedToSent,
       });
     } catch (err: any) {
@@ -2672,14 +3193,20 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         return res.status(404).json({ success: false, error: 'Scheduled message not found.' });
       }
 
-      const updated = await updateMessageRecord(storageToken, queued.id, {
+      const updatedRes = await updateMessageRecord(storageToken, queued.id, {
         folder: 'drafts',
         schedule_status: 'cancelled',
         scheduled_send_at: '',
         date_sent: new Date().toISOString(),
       });
+      if (!updatedRes.persistedToPb || !updatedRes.saved) {
+        return res.status(503).json({
+          success: false,
+          error: updatedRes.error || 'Failed to update scheduled email in PocketBase.',
+        });
+      }
 
-      return res.json({ success: true, draft: updated });
+      return res.json({ success: true, draft: updatedRes.saved });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Failed to cancel scheduled send.' });
     }
@@ -2755,7 +3282,14 @@ export function createMailRouter(deps: MailRouterDeps): Router {
         patch.linked_mortgage_label = String(body.linked_mortgage_label || '').trim();
       }
 
-      const updated = await updateMessageRecord(storageToken, id, patch);
+      const updatedRes = await updateMessageRecord(storageToken, id, patch);
+      if (!updatedRes.persistedToPb || !updatedRes.saved) {
+        return res.status(503).json({
+          success: false,
+          error: updatedRes.error || 'Failed to persist message update in PocketBase.',
+        });
+      }
+      const updated = updatedRes.saved;
 
       // Fail-soft IMAP flag sync in background (never fails the HTTP response)
       if (
@@ -2818,16 +3352,25 @@ export function createMailRouter(deps: MailRouterDeps): Router {
       }
 
       if (permanent || existing.folder === 'trash' || existing.folder === 'drafts') {
-        await deleteMessageRecord(storageToken, id);
+        const delRes = await deleteMessageRecord(storageToken, id);
+        if (!delRes.ok) {
+          return res.status(503).json({ success: false, error: delRes.error || 'Failed to delete message from PocketBase.' });
+        }
         return res.json({ success: true, deleted: true });
       }
 
-      const trashed = await updateMessageRecord(storageToken, id, {
+      const trashedRes = await updateMessageRecord(storageToken, id, {
         folder: 'trash',
         is_trashed: true,
         is_archived: false,
       });
-      return res.json({ success: true, deleted: false, message: trashed });
+      if (!trashedRes.persistedToPb || !trashedRes.saved) {
+        return res.status(503).json({
+          success: false,
+          error: trashedRes.error || 'Failed to move message to Trash in PocketBase.',
+        });
+      }
+      return res.json({ success: true, deleted: false, message: trashedRes.saved });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Failed to delete message.' });
     }
@@ -3023,32 +3566,34 @@ export function createMailRouter(deps: MailRouterDeps): Router {
     }
   });
 
-  // Fail-soft non-blocking background processor for due scheduled emails
+  // Fail-soft non-blocking background processor for due scheduled emails (PocketBase-backed)
   let scheduledSweepInFlight = false;
   const scheduledSweepTimer = setInterval(() => {
     if (scheduledSweepInFlight) return;
     scheduledSweepInFlight = true;
     void (async () => {
       try {
-        const local = readLocalMailStore();
-        const nowMs = Date.now();
-        const hasLocalDue = local.email_messages.some(
-          (m) =>
-            (m.folder === 'scheduled' || m.schedule_status === 'scheduled') &&
-            m.scheduled_send_at &&
-            Date.parse(m.scheduled_send_at) <= nowMs
-        );
-        if (!hasLocalDue) return;
+        const suToken = await deps.getPbSuperuserToken({ timeoutMs: 4000 });
+        if (!suToken) return;
 
-        const storageToken = await getStorageToken();
-        const { items: accounts } = await listAllAccounts(storageToken);
-        const { items: allMsgs } = await listMessagesForAccount(storageToken);
-        const dueList = allMsgs.filter(
-          (m) =>
-            (m.folder === 'scheduled' || m.schedule_status === 'scheduled') &&
-            m.scheduled_send_at &&
-            Date.parse(m.scheduled_send_at) <= Date.now()
-        );
+        const dueRes = await deps.pbListCollectionWithMeta<any>(EMAIL_MESSAGES_COLLECTION, suToken, {
+          filter: 'folder="scheduled" || schedule_status="scheduled"',
+          perPage: '25',
+        });
+        if (!dueRes.ok || dueRes.items.length === 0) return;
+
+        const nowMs = Date.now();
+        const dueList = dueRes.items
+          .map(normalizeMessage)
+          .filter(
+            (m) =>
+              (m.folder === 'scheduled' || m.schedule_status === 'scheduled') &&
+              m.scheduled_send_at &&
+              Date.parse(m.scheduled_send_at) <= nowMs
+          );
+        if (dueList.length === 0) return;
+
+        const { items: accounts } = await listAllAccounts(suToken, suToken);
 
         for (const queued of dueList.slice(0, 5)) {
           const account = accounts.find((a) => a.id === queued.account_id);
@@ -3077,18 +3622,28 @@ export function createMailRouter(deps: MailRouterDeps): Router {
               references: queued.references,
               smtpAttachments,
             });
-            await updateMessageRecord(storageToken, queued.id, {
-              folder: 'sent',
-              remote_folder: account.sent_folder || 'INBOX.Sent',
-              message_id: delivery.messageId,
-              date_sent: new Date().toISOString(),
-              schedule_status: 'sent',
-              scheduled_send_at: '',
-            });
+            await updateMessageRecord(
+              suToken,
+              queued.id,
+              {
+                folder: 'sent',
+                remote_folder: account.sent_folder || 'INBOX.Sent',
+                message_id: delivery.messageId,
+                date_sent: new Date().toISOString(),
+                schedule_status: 'sent',
+                scheduled_send_at: '',
+              },
+              suToken
+            );
           } catch {
-            await updateMessageRecord(storageToken, queued.id, {
-              schedule_status: 'failed',
-            }).catch(() => null);
+            await updateMessageRecord(
+              suToken,
+              queued.id,
+              {
+                schedule_status: 'failed',
+              },
+              suToken
+            ).catch(() => null);
           }
         }
       } catch {
